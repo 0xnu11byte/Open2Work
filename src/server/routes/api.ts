@@ -20,7 +20,24 @@ import {
   runCrawlForSource,
 } from '../crawler/engine';
 import { classifyJobHybridAI } from '../pipeline/classifier';
+import {
+  getCandidateDossier,
+  getCustomAnswers,
+  upsertCustomAnswer,
+} from '../agent/dossier';
+import {
+  confirmManualPortalSubmit,
+  countSubmittedToday,
+  enqueueAndRunApplicationAgent,
+  getApplicationById,
+  listUserApplications,
+  processApplicationAgent,
+  submitUserAnswersAndResume,
+} from '../agent/applicationAgent';
+import { getGeminiAvailability } from '../agent/resumeTailor';
+import { realtimeHub } from '../realtime/events';
 import type {
+  AgentOverviewStats,
   AtsProvider,
   Company,
   JobRecord,
@@ -1384,6 +1401,29 @@ export function createApiRouter(db: Database.Database): Router {
       )
       .all() as Array<{ category: string; count: number }>;
 
+    const activeAgentRuns = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM job_applications
+           WHERE user_id = ? AND status IN ('queued', 'inspecting_form', 'tailoring_resume', 'ready_to_submit', 'handoff_required')`,
+        )
+        .get(userId) as { c: number }
+    ).c;
+
+    const awaitingInputCount = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM job_applications WHERE user_id = ? AND status = 'awaiting_user_input'`,
+        )
+        .get(userId) as { c: number }
+    ).c;
+
+    const submittedApplicationsCount = (
+      db
+        .prepare(`SELECT COUNT(*) AS c FROM job_applications WHERE user_id = ? AND status = 'submitted'`)
+        .get(userId) as { c: number }
+    ).c;
+
     res.json({
       newMatchingJobs,
       jobsDiscoveredToday,
@@ -1393,6 +1433,9 @@ export function createApiRouter(db: Database.Database): Router {
       totalActiveJobs,
       discoverySeries,
       categoryBreakdown,
+      activeAgentRuns,
+      awaitingInputCount,
+      submittedApplicationsCount,
     });
   });
 
@@ -1742,6 +1785,398 @@ export function createApiRouter(db: Database.Database): Router {
       )
       .all();
     res.json({ logs });
+  });
+
+  // Real-time Server-Sent Events stream (authenticated via Bearer header)
+  router.get('/events', requireAuth, (req: AuthedRequest, res) => {
+    const unsubscribe = realtimeHub.subscribe(req.authUser!.id, res);
+    req.on('close', unsubscribe);
+  });
+
+  // Candidate Dossier / Vault (Contact, Address, 10th/12th/Degree Academics, Master Resume & Auto-Apply Settings)
+  const optionalSafeUrl = z
+    .string()
+    .trim()
+    .max(300)
+    .refine(
+      (val) => {
+        if (!val) return true;
+        try {
+          const u = new URL(val);
+          return u.protocol === 'http:' || u.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      { message: 'URL must start with http:// or https://' },
+    );
+
+  const dossierSchema = z.object({
+    fullName: z.string().trim().max(120).optional(),
+    phone: z.string().trim().max(40).default(''),
+    linkedinUrl: optionalSafeUrl.default(''),
+    githubUrl: optionalSafeUrl.default(''),
+    portfolioUrl: optionalSafeUrl.default(''),
+    addressLine1: z.string().trim().max(240).default(''),
+    addressCity: z.string().trim().max(100).default(''),
+    addressState: z.string().trim().max(100).default(''),
+    addressPostalCode: z.string().trim().max(30).default(''),
+    addressCountry: z.string().trim().max(100).default(''),
+    tenthSchool: z.string().trim().max(180).default(''),
+    tenthYear: z.string().trim().max(10).default(''),
+    tenthScoreType: z.enum(['', 'cgpa', 'percentage']).default(''),
+    tenthScore: z.string().trim().max(20).default(''),
+    twelfthSchool: z.string().trim().max(180).default(''),
+    twelfthYear: z.string().trim().max(10).default(''),
+    twelfthScoreType: z.enum(['', 'cgpa', 'percentage']).default(''),
+    twelfthScore: z.string().trim().max(20).default(''),
+    degreeName: z.string().trim().max(120).default(''),
+    degreeMajor: z.string().trim().max(120).default(''),
+    degreeInstitution: z.string().trim().max(180).default(''),
+    degreeYear: z.string().trim().max(10).default(''),
+    degreeScoreType: z.enum(['', 'cgpa', 'percentage']).default(''),
+    degreeScore: z.string().trim().max(20).default(''),
+    yearsOfExperience: z.string().trim().max(40).default(''),
+    workAuthorized: z.boolean().nullable().default(null),
+    requiresSponsorship: z.boolean().nullable().default(null),
+    willingToRelocate: z.boolean().nullable().default(null),
+    noticePeriod: z.string().trim().max(80).default(''),
+    expectedSalary: z.string().trim().max(80).default(''),
+    currentLocation: z.string().trim().max(140).default(''),
+    masterResumeText: z.string().max(25000).default(''),
+    autoApplyEnabled: z.boolean().default(false),
+    autoApplyMinScore: z.number().int().min(30).max(100).default(75),
+    autoTailorResume: z.boolean().default(true),
+    pauseForMissingInfo: z.boolean().default(true),
+    submitMode: z.enum(['auto_submit', 'review_first']).default('review_first'),
+    dailyApplicationCap: z.number().int().min(1).max(50).default(10),
+  });
+
+  router.get('/dossier', requireAuth, (req: AuthedRequest, res) => {
+    const userId = req.authUser!.id;
+    res.json({
+      dossier: getCandidateDossier(db, userId),
+      customAnswers: getCustomAnswers(db, userId),
+      geminiConfigured: getGeminiAvailability(),
+    });
+  });
+
+  router.put('/dossier', requireAuth, (req: AuthedRequest, res) => {
+    const parsed = dossierSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid candidate dossier fields.' });
+      return;
+    }
+
+    const userId = req.authUser!.id;
+    const d = parsed.data;
+    const nowIso = new Date().toISOString();
+
+    if (d.fullName && d.fullName.length > 0) {
+      db.prepare(`UPDATE users SET full_name = ?, updated_at = ? WHERE id = ?`).run(d.fullName, nowIso, userId);
+    }
+
+    const prevResume = db
+      .prepare(`SELECT master_resume_text, master_resume_updated_at FROM candidate_dossier WHERE user_id = ?`)
+      .get(userId) as { master_resume_text: string; master_resume_updated_at: string | null } | undefined;
+
+    const resumeUpdatedAt =
+      !prevResume || prevResume.master_resume_text !== d.masterResumeText
+        ? d.masterResumeText.trim()
+          ? nowIso
+          : null
+        : prevResume.master_resume_updated_at;
+
+    db.prepare(
+      `INSERT INTO candidate_dossier (
+        user_id, phone, linkedin_url, github_url, portfolio_url,
+        address_line1, address_city, address_state, address_postal_code, address_country,
+        tenth_school, tenth_year, tenth_score_type, tenth_score,
+        twelfth_school, twelfth_year, twelfth_score_type, twelfth_score,
+        degree_name, degree_major, degree_institution, degree_year, degree_score_type, degree_score,
+        years_of_experience, work_authorized, requires_sponsorship, willing_to_relocate,
+        notice_period, expected_salary, current_location,
+        master_resume_text, master_resume_updated_at,
+        auto_apply_enabled, auto_apply_min_score, auto_tailor_resume, pause_for_missing_info,
+        submit_mode, daily_application_cap, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        phone = excluded.phone,
+        linkedin_url = excluded.linkedin_url,
+        github_url = excluded.github_url,
+        portfolio_url = excluded.portfolio_url,
+        address_line1 = excluded.address_line1,
+        address_city = excluded.address_city,
+        address_state = excluded.address_state,
+        address_postal_code = excluded.address_postal_code,
+        address_country = excluded.address_country,
+        tenth_school = excluded.tenth_school,
+        tenth_year = excluded.tenth_year,
+        tenth_score_type = excluded.tenth_score_type,
+        tenth_score = excluded.tenth_score,
+        twelfth_school = excluded.twelfth_school,
+        twelfth_year = excluded.twelfth_year,
+        twelfth_score_type = excluded.twelfth_score_type,
+        twelfth_score = excluded.twelfth_score,
+        degree_name = excluded.degree_name,
+        degree_major = excluded.degree_major,
+        degree_institution = excluded.degree_institution,
+        degree_year = excluded.degree_year,
+        degree_score_type = excluded.degree_score_type,
+        degree_score = excluded.degree_score,
+        years_of_experience = excluded.years_of_experience,
+        work_authorized = excluded.work_authorized,
+        requires_sponsorship = excluded.requires_sponsorship,
+        willing_to_relocate = excluded.willing_to_relocate,
+        notice_period = excluded.notice_period,
+        expected_salary = excluded.expected_salary,
+        current_location = excluded.current_location,
+        master_resume_text = excluded.master_resume_text,
+        master_resume_updated_at = excluded.master_resume_updated_at,
+        auto_apply_enabled = excluded.auto_apply_enabled,
+        auto_apply_min_score = excluded.auto_apply_min_score,
+        auto_tailor_resume = excluded.auto_tailor_resume,
+        pause_for_missing_info = excluded.pause_for_missing_info,
+        submit_mode = excluded.submit_mode,
+        daily_application_cap = excluded.daily_application_cap,
+        updated_at = excluded.updated_at`,
+    ).run(
+      userId,
+      d.phone,
+      d.linkedinUrl,
+      d.githubUrl,
+      d.portfolioUrl,
+      d.addressLine1,
+      d.addressCity,
+      d.addressState,
+      d.addressPostalCode,
+      d.addressCountry,
+      d.tenthSchool,
+      d.tenthYear,
+      d.tenthScoreType,
+      d.tenthScore,
+      d.twelfthSchool,
+      d.twelfthYear,
+      d.twelfthScoreType,
+      d.twelfthScore,
+      d.degreeName,
+      d.degreeMajor,
+      d.degreeInstitution,
+      d.degreeYear,
+      d.degreeScoreType,
+      d.degreeScore,
+      d.yearsOfExperience,
+      d.workAuthorized === null ? null : d.workAuthorized ? 1 : 0,
+      d.requiresSponsorship === null ? null : d.requiresSponsorship ? 1 : 0,
+      d.willingToRelocate === null ? null : d.willingToRelocate ? 1 : 0,
+      d.noticePeriod,
+      d.expectedSalary,
+      d.currentLocation,
+      d.masterResumeText,
+      resumeUpdatedAt,
+      d.autoApplyEnabled ? 1 : 0,
+      d.autoApplyMinScore,
+      d.autoTailorResume ? 1 : 0,
+      d.pauseForMissingInfo ? 1 : 0,
+      d.submitMode,
+      d.dailyApplicationCap,
+      nowIso,
+    );
+
+    res.json({
+      dossier: getCandidateDossier(db, userId),
+      user: getUserById(userId),
+      geminiConfigured: getGeminiAvailability(),
+    });
+  });
+
+  router.post('/dossier/custom-answers', requireAuth, (req: AuthedRequest, res) => {
+    const schema = z.object({
+      questionLabel: z.string().trim().min(2).max(200),
+      answerValue: z.string().trim().min(1).max(2000),
+      category: z.string().trim().max(40).default('general'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid Q&A entry.' });
+      return;
+    }
+    upsertCustomAnswer(
+      db,
+      req.authUser!.id,
+      parsed.data.questionLabel,
+      parsed.data.answerValue,
+      parsed.data.category,
+    );
+    res.status(201).json({ customAnswers: getCustomAnswers(db, req.authUser!.id) });
+  });
+
+  router.delete('/dossier/custom-answers/:id', requireAuth, (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const result = db
+      .prepare(`DELETE FROM candidate_custom_answers WHERE id = ? AND user_id = ?`)
+      .run(id, req.authUser!.id);
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Saved answer not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Agentic Auto-Apply Pipeline Routes
+  router.get('/agent/overview', requireAuth, (req: AuthedRequest, res) => {
+    const userId = req.authUser!.id;
+    const dossier = getCandidateDossier(db, userId);
+    const rows = db
+      .prepare(`SELECT status, COUNT(*) AS c FROM job_applications WHERE user_id = ? GROUP BY status`)
+      .all(userId) as Array<{ status: string; c: number }>;
+    const counts = new Map(rows.map((r) => [r.status, r.c]));
+    const totalApplications = rows.reduce((acc, r) => acc + r.c, 0);
+
+    const overview: AgentOverviewStats = {
+      totalApplications,
+      queuedOrRunning:
+        (counts.get('queued') ?? 0) +
+        (counts.get('inspecting_form') ?? 0) +
+        (counts.get('tailoring_resume') ?? 0) +
+        (counts.get('submitting') ?? 0),
+      awaitingInput: counts.get('awaiting_user_input') ?? 0,
+      readyToSubmit: (counts.get('ready_to_submit') ?? 0) + (counts.get('handoff_required') ?? 0),
+      submittedCount: counts.get('submitted') ?? 0,
+      submittedToday: countSubmittedToday(db, userId),
+      dailyCap: dossier.dailyApplicationCap,
+      autoApplyEnabled: dossier.autoApplyEnabled,
+      geminiConfigured: getGeminiAvailability(),
+    };
+    res.json({ overview });
+  });
+
+  router.get('/applications', requireAuth, (req: AuthedRequest, res) => {
+    res.json({ applications: listUserApplications(db, req.authUser!.id) });
+  });
+
+  router.get('/applications/:id', requireAuth, (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid application ID.' });
+      return;
+    }
+    const app = getApplicationById(db, id, req.authUser!.id);
+    if (!app) {
+      res.status(404).json({ error: 'Application not found.' });
+      return;
+    }
+    res.json({ application: app });
+  });
+
+  router.post('/applications/apply/:jobId', requireAuth, async (req: AuthedRequest, res) => {
+    const jobId = Number(req.params.jobId);
+    if (!Number.isInteger(jobId) || jobId <= 0) {
+      res.status(400).json({ error: 'Invalid job ID.' });
+      return;
+    }
+    const jobExists = db.prepare(`SELECT id FROM jobs WHERE id = ?`).get(jobId);
+    if (!jobExists) {
+      res.status(404).json({ error: 'Job not found.' });
+      return;
+    }
+
+    const bestMatch = db
+      .prepare(`SELECT subscription_id, MAX(match_score) AS best_score FROM user_job_matches WHERE user_id = ? AND job_id = ?`)
+      .get(req.authUser!.id, jobId) as { subscription_id: number | null; best_score: number | null } | undefined;
+
+    try {
+      const application = await enqueueAndRunApplicationAgent(db, {
+        userId: req.authUser!.id,
+        jobId,
+        subscriptionId: bestMatch?.subscription_id ?? null,
+        matchScore: bestMatch?.best_score ?? null,
+        triggerType: 'manual',
+      });
+      res.status(201).json({ application });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to start application agent.' });
+    }
+  });
+
+  router.post('/applications/:id/answers', requireAuth, async (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const schema = z.object({
+      answers: z.record(z.string(), z.string().max(4000)),
+      saveToDossier: z.boolean().default(true),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid answers payload.' });
+      return;
+    }
+
+    try {
+      const application = await submitUserAnswersAndResume(db, {
+        userId: req.authUser!.id,
+        applicationId: id,
+        answers: parsed.data.answers,
+        saveToDossier: parsed.data.saveToDossier,
+      });
+      res.json({ application });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Application not found.' });
+    }
+  });
+
+  router.post('/applications/:id/regenerate-resume', requireAuth, async (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const existing = getApplicationById(db, id, req.authUser!.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Application not found.' });
+      return;
+    }
+    db.prepare(`UPDATE job_applications SET tailored_resume_text = '', updated_at = ? WHERE id = ? AND user_id = ?`).run(
+      new Date().toISOString(),
+      id,
+      req.authUser!.id,
+    );
+    const application = await processApplicationAgent(db, id, req.authUser!.id);
+    res.json({ application });
+  });
+
+  router.post('/applications/:id/confirm-submitted', requireAuth, (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const receiptNote = typeof req.body?.receiptNote === 'string' ? req.body.receiptNote.slice(0, 120) : undefined;
+    try {
+      const application = confirmManualPortalSubmit(db, req.authUser!.id, id, receiptNote);
+      res.json({ application });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Application not found.' });
+    }
+  });
+
+  router.delete('/applications/:id', requireAuth, (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const result = db
+      .prepare(`DELETE FROM job_applications WHERE id = ? AND user_id = ?`)
+      .run(id, req.authUser!.id);
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Application not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  router.get('/tailored-resumes', requireAuth, (req: AuthedRequest, res) => {
+    const resumes = db
+      .prepare(
+        `SELECT tr.id, tr.job_id, tr.application_id, tr.mode, tr.ats_score, tr.created_at,
+                j.title AS job_title, c.name AS company_name
+         FROM tailored_resumes tr
+         JOIN jobs j ON j.id = tr.job_id
+         JOIN companies c ON c.id = j.company_id
+         WHERE tr.user_id = ?
+         ORDER BY tr.created_at DESC
+         LIMIT 30`,
+      )
+      .all(req.authUser!.id);
+    res.json({ resumes });
   });
 
   return router;

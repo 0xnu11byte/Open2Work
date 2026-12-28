@@ -144,7 +144,14 @@ export interface NotificationItem {
   userId: number;
   jobId: number | null;
   subscriptionId: number | null;
-  eventType: 'new_match' | 'job_updated' | 'job_closed' | 'high_match';
+  eventType:
+    | 'new_match'
+    | 'job_updated'
+    | 'job_closed'
+    | 'high_match'
+    | 'agent_action_required'
+    | 'agent_ready'
+    | 'agent_submitted';
   title: string;
   message: string;
   matchScore: number | null;
@@ -199,6 +206,9 @@ export interface DashboardStats {
   totalActiveJobs: number;
   discoverySeries: Array<{ date: string; discovered: number; matched: number }>;
   categoryBreakdown: Array<{ category: string; count: number }>;
+  activeAgentRuns?: number;
+  awaitingInputCount?: number;
+  submittedApplicationsCount?: number;
 }
 
 export interface AdminStats {
@@ -224,3 +234,156 @@ export interface AdminStats {
     createdAt: string;
   }>;
 }
+
+export type ScoreType = 'cgpa' | 'percentage' | '';
+export type SubmitMode = 'auto_submit' | 'review_first';
+export type ApplicationStatus =
+  | 'queued'
+  | 'inspecting_form'
+  | 'tailoring_resume'
+  | 'awaiting_user_input'
+  | 'ready_to_submit'
+  | 'submitting'
+  | 'submitted'
+  | 'handoff_required'
+  | 'failed'
+  | 'cancelled';
+
+export interface CandidateDossier {
+  userId: number;
+  fullName: string;
+  email: string;
+  phone: string;
+  linkedinUrl: string;
+  githubUrl: string;
+  portfolioUrl: string;
+  addressLine1: string;
+  addressCity: string;
+  addressState: string;
+  addressPostalCode: string;
+  addressCountry: string;
+  tenthSchool: string;
+  tenthYear: string;
+  tenthScoreType: ScoreType;
+  tenthScore: string;
+  twelfthSchool: string;
+  twelfthYear: string;
+  twelfthScoreType: ScoreType;
+  twelfthScore: string;
+  degreeName: string;
+  degreeMajor: string;
+  degreeInstitution: string;
+  degreeYear: string;
+  degreeScoreType: ScoreType;
+  degreeScore: string;
+  yearsOfExperience: string;
+  workAuthorized: boolean | null;
+  requiresSponsorship: boolean | null;
+  willingToRelocate: boolean | null;
+  noticePeriod: string;
+  expectedSalary: string;
+  currentLocation: string;
+  masterResumeText: string;
+  masterResumeUpdatedAt: string | null;
+  autoApplyEnabled: boolean;
+  autoApplyMinScore: number;
+  autoTailorResume: boolean;
+  pauseForMissingInfo: boolean;
+  submitMode: SubmitMode;
+  dailyApplicationCap: number;
+  updatedAt: string | null;
+}
+
+export interface CustomAnswerItem {
+  id: number;
+  userId: number;
+  normalizedKey: string;
+  questionLabel: string;
+  answerValue: string;
+  category: string;
+  updatedAt: string;
+}
+
+export interface ApplicationQuestion {
+  key: string;
+  label: string;
+  type: 'text' | 'textarea' | 'url' | 'email' | 'phone' | 'select' | 'boolean' | 'number';
+  required: boolean;
+  source: 'ats_live_form' | 'jd_inferred' | 'standard_profile';
+  options?: string[];
+  placeholder?: string;
+  dossierField?: keyof CandidateDossier;
+  value?: string;
+  category?: string;
+}
+
+export interface ApplicationStepLog {
+  step: string;
+  status: 'ok' | 'warning' | 'error' | 'waiting';
+  detail: string;
+  timestamp: string;
+}
+
+export interface TailoredResumeSummary {
+  atsScore: number;
+  mode: 'gemini_ai' | 'deterministic_template';
+  summary: string;
+  highlightedSkills: string[];
+  missingSkills: string[];
+  tailoredText: string;
+  coverNote: string;
+  changesApplied: string[];
+}
+
+export interface JobApplicationRecord {
+  id: number;
+  userId: number;
+  jobId: number;
+  subscriptionId: number | null;
+  status: ApplicationStatus;
+  triggerType: 'auto' | 'manual';
+  matchScore: number | null;
+  tailoringMode: 'gemini_ai' | 'deterministic_template' | null;
+  atsScore: number | null;
+  tailoredResumeText: string;
+  tailoredSummary: string;
+  coverNote: string;
+  matchedSkills: string[];
+  missingSkills: string[];
+  changesApplied: string[];
+  formSource: 'ats_live_form' | 'jd_inferred' | 'standard_profile';
+  questions: ApplicationQuestion[];
+  missingQuestions: ApplicationQuestion[];
+  answers: Record<string, string>;
+  stepsLog: ApplicationStepLog[];
+  submissionMode: 'direct_webhook' | 'official_portal_handoff' | 'manual_confirmed' | null;
+  submissionReceipt: string | null;
+  errorMessage: string | null;
+  submittedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  jobTitle: string;
+  companyName: string;
+  location: string;
+  atsProvider: AtsProvider;
+  applicationUrl: string;
+}
+
+export interface AgentOverviewStats {
+  totalApplications: number;
+  queuedOrRunning: number;
+  awaitingInput: number;
+  readyToSubmit: number;
+  submittedCount: number;
+  submittedToday: number;
+  dailyCap: number;
+  autoApplyEnabled: boolean;
+  geminiConfigured: boolean;
+}
+
+export interface RealtimeEventPayload {
+  type: 'connected' | 'notification' | 'application_updated' | 'crawler_status';
+  timestamp: string;
+  data?: Record<string, unknown>;
+}
+

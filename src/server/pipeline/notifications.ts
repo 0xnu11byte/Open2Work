@@ -1,4 +1,6 @@
 import type Database from 'better-sqlite3';
+import type { NotificationItem } from '../../shared/types';
+import { realtimeHub } from '../realtime/events';
 
 export interface EmailPayload {
   to: string;
@@ -66,7 +68,7 @@ export function getEmailProvider(): EmailProvider {
 export function buildNotificationDedupKey(params: {
   userId: number;
   jobId: number;
-  jobVersionId: number;
+  jobVersionId: number | null;
   subscriptionId: number | null;
   eventType: string;
 }): string {
@@ -74,7 +76,7 @@ export function buildNotificationDedupKey(params: {
     params.eventType === 'new_match' || params.eventType === 'high_match'
       ? 'discovery'
       : params.eventType;
-  return `u${params.userId}:j${params.jobId}:v${params.jobVersionId}:s${params.subscriptionId ?? 0}:${family}`;
+  return `u${params.userId}:j${params.jobId}:v${params.jobVersionId ?? 0}:s${params.subscriptionId ?? 0}:${family}`;
 }
 
 export async function dispatchJobNotification(
@@ -83,9 +85,9 @@ export async function dispatchJobNotification(
     userId: number;
     userEmail: string;
     jobId: number;
-    jobVersionId: number;
+    jobVersionId: number | null;
     subscriptionId: number | null;
-    eventType: 'new_match' | 'job_updated' | 'job_closed' | 'high_match';
+    eventType: NotificationItem['eventType'];
     title: string;
     message: string;
     matchScore: number | null;
@@ -161,6 +163,17 @@ export async function dispatchJobNotification(
        VALUES (?, 'browser_push', ?, 'queued', 0, NULL, ?)`,
     ).run(notificationId, String(params.userId), nowIso);
   }
+
+  // Emit instant real-time notification event over SSE
+  realtimeHub.emitToUser(params.userId, 'notification', {
+    notificationId,
+    jobId: params.jobId,
+    eventType: params.eventType,
+    title: params.title,
+    message: params.message,
+    matchScore: params.matchScore,
+    createdAt: nowIso,
+  });
 
   return { created: true, notificationId };
 }

@@ -396,6 +396,104 @@ export function runMigrations(db: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
 
+    CREATE TABLE IF NOT EXISTS candidate_dossier (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      phone TEXT NOT NULL DEFAULT '',
+      linkedin_url TEXT NOT NULL DEFAULT '',
+      github_url TEXT NOT NULL DEFAULT '',
+      portfolio_url TEXT NOT NULL DEFAULT '',
+      address_line1 TEXT NOT NULL DEFAULT '',
+      address_city TEXT NOT NULL DEFAULT '',
+      address_state TEXT NOT NULL DEFAULT '',
+      address_postal_code TEXT NOT NULL DEFAULT '',
+      address_country TEXT NOT NULL DEFAULT '',
+      tenth_school TEXT NOT NULL DEFAULT '',
+      tenth_year TEXT NOT NULL DEFAULT '',
+      tenth_score_type TEXT NOT NULL DEFAULT '',
+      tenth_score TEXT NOT NULL DEFAULT '',
+      twelfth_school TEXT NOT NULL DEFAULT '',
+      twelfth_year TEXT NOT NULL DEFAULT '',
+      twelfth_score_type TEXT NOT NULL DEFAULT '',
+      twelfth_score TEXT NOT NULL DEFAULT '',
+      degree_name TEXT NOT NULL DEFAULT '',
+      degree_major TEXT NOT NULL DEFAULT '',
+      degree_institution TEXT NOT NULL DEFAULT '',
+      degree_year TEXT NOT NULL DEFAULT '',
+      degree_score_type TEXT NOT NULL DEFAULT '',
+      degree_score TEXT NOT NULL DEFAULT '',
+      years_of_experience TEXT NOT NULL DEFAULT '',
+      work_authorized INTEGER,
+      requires_sponsorship INTEGER,
+      willing_to_relocate INTEGER,
+      notice_period TEXT NOT NULL DEFAULT '',
+      expected_salary TEXT NOT NULL DEFAULT '',
+      current_location TEXT NOT NULL DEFAULT '',
+      master_resume_text TEXT NOT NULL DEFAULT '',
+      master_resume_updated_at TEXT,
+      auto_apply_enabled INTEGER NOT NULL DEFAULT 0,
+      auto_apply_min_score INTEGER NOT NULL DEFAULT 75,
+      auto_tailor_resume INTEGER NOT NULL DEFAULT 1,
+      pause_for_missing_info INTEGER NOT NULL DEFAULT 1,
+      submit_mode TEXT NOT NULL DEFAULT 'review_first',
+      daily_application_cap INTEGER NOT NULL DEFAULT 10,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS candidate_custom_answers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      normalized_key TEXT NOT NULL,
+      question_label TEXT NOT NULL,
+      answer_value TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'general',
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      UNIQUE(user_id, normalized_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS job_applications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+      subscription_id INTEGER REFERENCES subscriptions(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'queued',
+      trigger_type TEXT NOT NULL DEFAULT 'manual',
+      match_score INTEGER,
+      tailoring_mode TEXT,
+      ats_score INTEGER,
+      tailored_resume_text TEXT NOT NULL DEFAULT '',
+      tailored_summary TEXT NOT NULL DEFAULT '',
+      cover_note TEXT NOT NULL DEFAULT '',
+      matched_skills_json TEXT NOT NULL DEFAULT '[]',
+      missing_skills_json TEXT NOT NULL DEFAULT '[]',
+      changes_applied_json TEXT NOT NULL DEFAULT '[]',
+      form_source TEXT NOT NULL DEFAULT 'standard_profile',
+      questions_json TEXT NOT NULL DEFAULT '[]',
+      missing_questions_json TEXT NOT NULL DEFAULT '[]',
+      answers_json TEXT NOT NULL DEFAULT '{}',
+      steps_log_json TEXT NOT NULL DEFAULT '[]',
+      submission_mode TEXT,
+      submission_receipt TEXT,
+      error_message TEXT,
+      submitted_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      UNIQUE(user_id, job_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS tailored_resumes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+      application_id INTEGER REFERENCES job_applications(id) ON DELETE CASCADE,
+      mode TEXT NOT NULL,
+      ats_score INTEGER NOT NULL DEFAULT 0,
+      tailored_text TEXT NOT NULL,
+      cover_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_jobs_company_status ON jobs(company_id, status);
     CREATE INDEX IF NOT EXISTS idx_jobs_first_seen ON jobs(first_seen_at DESC);
     CREATE INDEX IF NOT EXISTS idx_jobs_canonical_url ON jobs(canonical_application_url);
@@ -404,6 +502,8 @@ export function runMigrations(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_matches_user_score ON user_job_matches(user_id, match_score DESC);
     CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_crawl_runs_source ON crawl_runs(source_id, started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_applications_user_status ON job_applications(user_id, status, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_custom_answers_user ON candidate_custom_answers(user_id);
   `);
 }
 

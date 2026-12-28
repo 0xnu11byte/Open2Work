@@ -7,10 +7,11 @@ import { JobCard } from './JobCard';
 interface DiscoverJobsViewProps {
   onInspectJob: (job: JobRecord) => void;
   onToggleSave: (job: JobRecord) => Promise<void>;
+  onAgentApply: (job: JobRecord) => void;
   refreshTick: number;
 }
 
-export function DiscoverJobsView({ onInspectJob, onToggleSave, refreshTick }: DiscoverJobsViewProps) {
+export function DiscoverJobsView({ onInspectJob, onToggleSave, onAgentApply, refreshTick }: DiscoverJobsViewProps) {
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [page, setPage] = useState(1);
@@ -309,7 +310,13 @@ export function DiscoverJobsView({ onInspectJob, onToggleSave, refreshTick }: Di
       ) : (
         <div className="space-y-3">
           {jobs.map((job) => (
-            <JobCard key={job.id} job={job} onInspect={onInspectJob} onToggleSave={onToggleSave} />
+            <JobCard
+              key={job.id}
+              job={job}
+              onInspect={onInspectJob}
+              onToggleSave={onToggleSave}
+              onAgentApply={onAgentApply}
+            />
           ))}
         </div>
       )}

@@ -14,10 +14,12 @@ import { JobCard } from './JobCard';
 export function SavedJobsView({
   onInspectJob,
   onToggleSave,
+  onAgentApply,
   refreshTick,
 }: {
   onInspectJob: (job: JobRecord) => void;
   onToggleSave: (job: JobRecord) => Promise<void>;
+  onAgentApply?: (job: JobRecord) => void;
   refreshTick: number;
 }) {
   const [jobs, setJobs] = useState<JobRecord[]>([]);
@@ -52,7 +54,13 @@ export function SavedJobsView({
       ) : (
         <div className="space-y-3">
           {jobs.map((job) => (
-            <JobCard key={job.id} job={job} onInspect={onInspectJob} onToggleSave={onToggleSave} />
+            <JobCard
+              key={job.id}
+              job={job}
+              onInspect={onInspectJob}
+              onToggleSave={onToggleSave}
+              onAgentApply={onAgentApply}
+            />
           ))}
         </div>
       )}

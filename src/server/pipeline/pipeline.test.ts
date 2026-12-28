@@ -8,6 +8,11 @@ import { computeSubscriptionMatch } from './matcher';
 import { evaluateDeduplication, evaluateMissingJobsForClosure } from './deduplicator';
 import { dispatchJobNotification } from './notifications';
 import { runCrawlForSource } from '../crawler/engine';
+import {
+  confirmManualPortalSubmit,
+  enqueueAndRunApplicationAgent,
+  submitUserAnswersAndResume,
+} from '../agent/applicationAgent';
 import type { Subscription } from '../../shared/types';
 
 test('ATS adapters normalize Greenhouse, Lever, and Ashby payloads consistently', () => {
@@ -310,3 +315,130 @@ test('End-to-end ingestion, matching, notification idempotency, and security che
   assert.equal(dupNotif.created, false);
   db.close();
 });
+
+test('Agentic application pipeline pauses for missing dossier info, learns answers into vault, and tailors resumes', async () => {
+  const savedGeminiKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  const db = createDatabase(':memory:');
+  try {
+    const userRes = db
+      .prepare(`INSERT INTO users (email, password_hash, full_name, email_verified, onboarding_completed) VALUES (?, ?, ?, 1, 1)`)
+      .run('agent.tester@example.com', hashPassword('SecurePass!99'), 'Riya Sharma');
+    const userId = Number(userRes.lastInsertRowid);
+
+    // Save master resume only (missing phone, address, 10th/12th CGPA, eligibility, notice period)
+    db.prepare(
+      `INSERT INTO candidate_dossier (user_id, master_resume_text, auto_apply_enabled, auto_tailor_resume, pause_for_missing_info, submit_mode)
+       VALUES (?, ?, 1, 1, 1, 'review_first')`,
+    ).run(userId, 'Backend Developer experienced in Python, FastAPI, PostgreSQL, Docker, and Distributed Systems.');
+
+    const source = db.prepare(`SELECT id, company_id FROM job_sources WHERE ats_provider = 'ashby' LIMIT 1`).get() as {
+      id: number;
+      company_id: number;
+    };
+    const now = new Date().toISOString();
+    const jobIns = db
+      .prepare(
+        `INSERT INTO jobs (
+          source_id, company_id, external_job_id, title, normalized_title, location, normalized_location,
+          description, requirements, application_url, canonical_application_url, source_url,
+          first_seen_at, last_seen_at, last_modified_at, content_hash, status
+        ) VALUES (?, ?, 'ag-job-1', 'SDE I - Backend Engineer', 'sde i backend engineer', 'Remote', 'remote',
+          'Entry-level graduate software engineer role building Python and PostgreSQL APIs.',
+          'Bachelor degree in Computer Science, strong fundamentals.',
+          'https://jobs.ashbyhq.com/linear/ag-job-1', 'https://jobs.ashbyhq.com/linear/ag-job-1',
+          'https://api.ashbyhq.com/posting-api/job-board/linear', ?, ?, ?, 'hash-ag-1', 'active')`,
+      )
+      .run(source.id, source.company_id, now, now, now);
+    const jobId = Number(jobIns.lastInsertRowid);
+
+    db.prepare(`INSERT INTO job_skills (job_id, skill) VALUES (?, 'Python'), (?, 'PostgreSQL'), (?, 'Go')`).run(
+      jobId,
+      jobId,
+      jobId,
+    );
+
+    // Run 1: Should tailor resume & pause awaiting missing contact/address/10th/12th/eligibility
+    const run1 = await enqueueAndRunApplicationAgent(db, {
+      userId,
+      jobId,
+      matchScore: 88,
+      triggerType: 'auto',
+    });
+    assert.equal(run1.status, 'awaiting_user_input');
+    assert.ok(run1.tailoredResumeText.includes('SDE I - Backend Engineer'));
+    assert.ok(run1.matchedSkills.includes('Python'));
+    assert.ok(run1.missingSkills.includes('Go'));
+    assert.ok(run1.missingQuestions.some((q) => q.key === 'tenth_score'));
+    assert.ok(run1.missingQuestions.some((q) => q.key === 'twelfth_score'));
+    assert.ok(run1.missingQuestions.some((q) => q.key === 'phone'));
+
+    // Provide answers and save to vault memory
+    const answers: Record<string, string> = {};
+    for (const q of run1.missingQuestions) {
+      if (q.key === 'tenth_score') answers[q.key] = '94%';
+      else if (q.key === 'twelfth_score') answers[q.key] = '91%';
+      else if (q.key === 'degree_score') answers[q.key] = '8.9 CGPA';
+      else if (q.key === 'phone') answers[q.key] = '+91 9876543210';
+      else if (q.key === 'address') answers[q.key] = '12 MG Road, Bengaluru, India';
+      else if (q.key === 'linkedin_url') answers[q.key] = 'https://linkedin.com/in/riya-sharma';
+      else if (q.key === 'work_authorized') answers[q.key] = 'Yes';
+      else if (q.key === 'requires_sponsorship') answers[q.key] = 'No';
+      else answers[q.key] = 'Immediate';
+    }
+
+    const run2 = await submitUserAnswersAndResume(db, {
+      userId,
+      applicationId: run1.id,
+      answers,
+      saveToDossier: true,
+    });
+    assert.equal(run2.status, 'ready_to_submit');
+    assert.equal(run2.missingQuestions.length, 0);
+
+    // Confirm submission logs receipt cleanly
+    const confirmed = confirmManualPortalSubmit(db, userId, run1.id, 'ASHBY-9910');
+    assert.equal(confirmed.status, 'submitted');
+    assert.equal(confirmed.submissionReceipt, 'ASHBY-9910');
+
+    // Verify answers were learned into Candidate Dossier for future auto-fill!
+    const storedDossier = db
+      .prepare(`SELECT phone, tenth_score, twelfth_score, degree_score FROM candidate_dossier WHERE user_id = ?`)
+      .get(userId) as { phone: string; tenth_score: string; twelfth_score: string; degree_score: string };
+    assert.equal(storedDossier.phone, '+91 9876543210');
+    assert.equal(storedDossier.tenth_score, '94');
+    assert.equal(storedDossier.twelfth_score, '91');
+    assert.equal(storedDossier.degree_score, '8.9');
+
+    // Second similar job should auto-fill EVERYTHING with zero missing questions!
+    const job2Ins = db
+      .prepare(
+        `INSERT INTO jobs (
+          source_id, company_id, external_job_id, title, normalized_title, location, normalized_location,
+          description, requirements, application_url, canonical_application_url, source_url,
+          first_seen_at, last_seen_at, last_modified_at, content_hash, status
+        ) VALUES (?, ?, 'ag-job-2', 'Graduate Software Engineer', 'graduate software engineer', 'Remote', 'remote',
+          'New grad role in Python and PostgreSQL.',
+          'Bachelor degree required.',
+          'https://jobs.ashbyhq.com/linear/ag-job-2', 'https://jobs.ashbyhq.com/linear/ag-job-2',
+          'https://api.ashbyhq.com/posting-api/job-board/linear', ?, ?, ?, 'hash-ag-2', 'active')`,
+      )
+      .run(source.id, source.company_id, now, now, now);
+
+    const job2Run = await enqueueAndRunApplicationAgent(db, {
+      userId,
+      jobId: Number(job2Ins.lastInsertRowid),
+      matchScore: 91,
+      triggerType: 'auto',
+    });
+    assert.equal(job2Run.status, 'ready_to_submit');
+    assert.equal(job2Run.missingQuestions.length, 0);
+    assert.equal(job2Run.answers.tenth_score, '94%');
+    assert.equal(job2Run.answers.twelfth_score, '91%');
+  } finally {
+    if (savedGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = savedGeminiKey;
+    db.close();
+  }
+});
+

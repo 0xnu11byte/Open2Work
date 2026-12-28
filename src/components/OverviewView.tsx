@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, Plus, RefreshCw } from 'lucide-react';
+import { ArrowRight, Bot, Plus, RefreshCw } from 'lucide-react';
 import { api, formatRelativeTime } from '../lib/api';
 import type { DashboardStats, JobRecord, NotificationItem, Subscription } from '../shared/types';
 import { JobCard } from './JobCard';
@@ -17,6 +17,7 @@ interface OverviewViewProps {
   onNavigateTab: (tab: string) => void;
   onInspectJob: (job: JobRecord) => void;
   onToggleSave: (job: JobRecord) => Promise<void>;
+  onAgentApply: (job: JobRecord) => void;
   refreshTick: number;
 }
 
@@ -24,6 +25,7 @@ export function OverviewView({
   onNavigateTab,
   onInspectJob,
   onToggleSave,
+  onAgentApply,
   refreshTick,
 }: OverviewViewProps) {
   const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -108,6 +110,41 @@ export function OverviewView({
             </p>
           </div>
         ))}
+      </div>
+
+      {/* Agentic Action Strip */}
+      <div className="rounded-xl border border-emerald-500/25 bg-[#0d191e] p-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="rounded-lg bg-emerald-500/15 p-2 text-emerald-400 shrink-0">
+            <Bot className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-white">
+              {(stats?.awaitingInputCount ?? 0) > 0
+                ? `${stats?.awaitingInputCount} application(s) paused waiting for your details`
+                : 'Auto-Apply Agent ready to tailor resumes & prepare applications'}
+            </p>
+            <p className="text-xs text-slate-400 mt-0.5">
+              {stats?.submittedApplicationsCount ?? 0} submitted · {stats?.activeAgentRuns ?? 0} in pipeline
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => onNavigateTab('vault')}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+          >
+            Candidate Vault
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('agent')}
+            className="rounded-lg bg-[#1ED760] px-3.5 py-1.5 text-xs font-bold text-[#06130d] hover:bg-[#22e568] cursor-pointer"
+          >
+            {(stats?.awaitingInputCount ?? 0) > 0 ? 'Answer Agent' : 'Open Agent'}
+          </button>
+        </div>
       </div>
 
       {/* Analytics Charts */}
@@ -215,7 +252,13 @@ export function OverviewView({
           ) : (
             <div className="space-y-3">
               {jobs.map((job) => (
-                <JobCard key={job.id} job={job} onInspect={onInspectJob} onToggleSave={onToggleSave} />
+                <JobCard
+                  key={job.id}
+                  job={job}
+                  onInspect={onInspectJob}
+                  onToggleSave={onToggleSave}
+                  onAgentApply={onAgentApply}
+                />
               ))}
             </div>
           )}

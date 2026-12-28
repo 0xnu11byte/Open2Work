@@ -9,6 +9,8 @@ import {
 import { computeSubscriptionMatch } from '../pipeline/matcher';
 import { canonicalizeUrl, normalizeLocation, normalizeTitle } from '../pipeline/normalizer';
 import { dispatchJobNotification } from '../pipeline/notifications';
+import { triggerAutoApplyIfEligible } from '../agent/applicationAgent';
+import { realtimeHub } from '../realtime/events';
 import { getJobSourceAdapter, type SourceConfig } from './adapters';
 
 const activeCrawlSources = new Set<number>();
@@ -658,6 +660,16 @@ export async function runCrawlForSource(
               channels: sub.notifyChannels,
               repeatNotifications: sub.repeatNotifications,
             });
+
+            // Auto-trigger agentic application pipeline for new matching jobs if candidate enabled it
+            if (eventType === 'new_match' || eventType === 'high_match') {
+              triggerAutoApplyIfEligible(db, {
+                userId: sub.userId,
+                jobId: item.jobId,
+                subscriptionId: sub.id,
+                matchScore: evaluation.score,
+              }).catch(() => {});
+            }
           }
         }
       }
@@ -682,6 +694,15 @@ export async function runCrawlForSource(
            updated_at = ?
        WHERE id = ?`,
     ).run(completedIso, jobsNew, completedIso, completedIso, sourceId);
+
+    realtimeHub.broadcast('crawler_status', {
+      sourceId,
+      companyName: sourceRow.company_name,
+      jobsFetched: normalizedJobs.length,
+      jobsNew,
+      jobsUpdated,
+      jobsClosed,
+    });
 
     return {
       crawlRunId,

@@ -1,11 +1,16 @@
 import type {
   AdminStats,
+  AgentOverviewStats,
+  CandidateDossier,
   Company,
+  CustomAnswerItem,
   DashboardStats,
+  JobApplicationRecord,
   JobRecord,
   NotificationItem,
   NotificationPreferences,
   PublicMetrics,
+  RealtimeEventPayload,
   Subscription,
   User,
   UserProfile,
@@ -296,7 +301,132 @@ export const api = {
         actor_email: string | null;
       }>;
     }>('/admin/audit-logs'),
+
+  // Candidate Dossier / Vault & Q&A Memory Bank
+  getDossier: () =>
+    request<{
+      dossier: CandidateDossier;
+      customAnswers: CustomAnswerItem[];
+      geminiConfigured: boolean;
+    }>('/dossier'),
+  updateDossier: (payload: Partial<CandidateDossier>) =>
+    request<{ dossier: CandidateDossier; user: User; geminiConfigured: boolean }>('/dossier', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  addCustomAnswer: (payload: { questionLabel: string; answerValue: string; category?: string }) =>
+    request<{ customAnswers: CustomAnswerItem[] }>('/dossier/custom-answers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteCustomAnswer: (id: number) =>
+    request<{ ok: boolean }>(`/dossier/custom-answers/${id}`, { method: 'DELETE' }),
+
+  // Agentic Auto-Apply Pipeline
+  getAgentOverview: () => request<{ overview: AgentOverviewStats }>('/agent/overview'),
+  getApplications: () => request<{ applications: JobApplicationRecord[] }>('/applications'),
+  getApplication: (id: number) => request<{ application: JobApplicationRecord }>(`/applications/${id}`),
+  applyWithAgent: (jobId: number) =>
+    request<{ application: JobApplicationRecord }>(`/applications/apply/${jobId}`, { method: 'POST' }),
+  submitApplicationAnswers: (id: number, answers: Record<string, string>, saveToDossier = true) =>
+    request<{ application: JobApplicationRecord }>(`/applications/${id}/answers`, {
+      method: 'POST',
+      body: JSON.stringify({ answers, saveToDossier }),
+    }),
+  regenerateApplicationResume: (id: number) =>
+    request<{ application: JobApplicationRecord }>(`/applications/${id}/regenerate-resume`, {
+      method: 'POST',
+    }),
+  confirmApplicationSubmitted: (id: number, receiptNote?: string) =>
+    request<{ application: JobApplicationRecord }>(`/applications/${id}/confirm-submitted`, {
+      method: 'POST',
+      body: JSON.stringify({ receiptNote }),
+    }),
+  deleteApplication: (id: number) =>
+    request<{ ok: boolean }>(`/applications/${id}`, { method: 'DELETE' }),
+  getTailoredResumes: () =>
+    request<{
+      resumes: Array<{
+        id: number;
+        job_id: number;
+        application_id: number;
+        mode: string;
+        ats_score: number;
+        created_at: string;
+        job_title: string;
+        company_name: string;
+      }>;
+    }>('/tailored-resumes'),
 };
+
+export function subscribeToRealtimeEvents(onEvent: (event: RealtimeEventPayload) => void): () => void {
+  const controller = new AbortController();
+  let stopped = false;
+  let retryTimer: number | null = null;
+
+  const connect = async () => {
+    if (stopped || !inMemoryAccessToken) return;
+    try {
+      const response = await fetch('/api/v1/events', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${inMemoryAccessToken}`,
+          Accept: 'text/event-stream',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        signal: controller.signal,
+      });
+
+      if (!response.ok || !response.body) {
+        if (!stopped) {
+          retryTimer = window.setTimeout(connect, 5000);
+        }
+        return;
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!stopped) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const chunks = buffer.split('\n\n');
+        buffer = chunks.pop() ?? '';
+
+        for (const chunk of chunks) {
+          const dataLines = chunk
+            .split('\n')
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trim());
+          if (dataLines.length === 0) continue;
+          try {
+            const payload = JSON.parse(dataLines.join('\n')) as RealtimeEventPayload;
+            onEvent(payload);
+          } catch {
+            // Ignore malformed SSE comment/chunk
+          }
+        }
+      }
+    } catch {
+      // Aborted or disconnected
+    }
+
+    if (!stopped && !controller.signal.aborted) {
+      retryTimer = window.setTimeout(connect, 5000);
+    }
+  };
+
+  void connect();
+
+  return () => {
+    stopped = true;
+    if (retryTimer !== null) window.clearTimeout(retryTimer);
+    controller.abort();
+  };
+}
 
 export function formatLocalTime(iso: string | null | undefined): string {
   if (!iso) return 'Not available';

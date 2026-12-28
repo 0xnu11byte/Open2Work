@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bookmark, ExternalLink, Sparkles, X } from 'lucide-react';
+import { Bookmark, Bot, ExternalLink, Sparkles, X } from 'lucide-react';
 import { api, formatEnumLabel, formatLocalTime, formatRelativeTime } from '../lib/api';
 import type { JobRecord } from '../shared/types';
 
@@ -7,9 +7,10 @@ interface JobCardProps {
   job: JobRecord;
   onToggleSave: (job: JobRecord) => void;
   onInspect: (job: JobRecord) => void;
+  onAgentApply?: (job: JobRecord) => void;
 }
 
-export function JobCard({ job, onToggleSave, onInspect }: JobCardProps) {
+export function JobCard({ job, onToggleSave, onInspect, onAgentApply }: JobCardProps) {
   const statusText = job.isUpdated ? 'Updated' : job.isNew ? 'New' : null;
 
   return (
@@ -111,6 +112,16 @@ export function JobCard({ job, onToggleSave, onInspect }: JobCardProps) {
             >
               <Bookmark className="h-4 w-4" fill={job.isSaved ? 'currentColor' : 'none'} />
             </button>
+            {onAgentApply && (
+              <button
+                type="button"
+                onClick={() => onAgentApply(job)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Bot className="h-3.5 w-3.5" />
+                Agent Apply
+              </button>
+            )}
             <a
               href={job.applicationUrl}
               target="_blank"
@@ -132,9 +143,10 @@ interface JobDetailDrawerProps {
   onClose: () => void;
   onToggleSave: (job: JobRecord) => void;
   onUpdatedJob?: (jobId: number) => void;
+  onAgentApply?: (job: JobRecord) => void;
 }
 
-export function JobDetailDrawer({ job, onClose, onToggleSave, onUpdatedJob }: JobDetailDrawerProps) {
+export function JobDetailDrawer({ job, onClose, onToggleSave, onUpdatedJob, onAgentApply }: JobDetailDrawerProps) {
   const [classifying, setClassifying] = useState(false);
   const [aiResult, setAiResult] = useState<{
     categories: Array<{ name: string; confidence: number }>;
@@ -234,7 +246,7 @@ export function JobDetailDrawer({ job, onClose, onToggleSave, onUpdatedJob }: Jo
           </div>
         </div>
 
-        <div className="mt-6 pt-5 border-t border-slate-800 flex items-center justify-between gap-3">
+        <div className="mt-6 pt-5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => onToggleSave(job)}
@@ -243,15 +255,27 @@ export function JobDetailDrawer({ job, onClose, onToggleSave, onUpdatedJob }: Jo
             <Bookmark className="h-4 w-4" fill={job.isSaved ? 'currentColor' : 'none'} />
             {job.isSaved ? 'Saved' : 'Save Job'}
           </button>
-          <a
-            href={job.applicationUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 rounded-lg bg-[#1ED760] px-5 py-2.5 text-sm font-bold text-[#06130d] hover:bg-[#22e568]"
-          >
-            Apply on Official Career Page
-            <ExternalLink className="h-4 w-4" />
-          </a>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {onAgentApply && (
+              <button
+                type="button"
+                onClick={() => onAgentApply(job)}
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-4 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+              >
+                <Bot className="h-4 w-4" />
+                Tailor & Agent Apply
+              </button>
+            )}
+            <a
+              href={job.applicationUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#1ED760] px-5 py-2.5 text-sm font-bold text-[#06130d] hover:bg-[#22e568]"
+            >
+              Apply on Official Career Page
+              <ExternalLink className="h-4 w-4" />
+            </a>
+          </div>
         </div>
       </div>
     </div>

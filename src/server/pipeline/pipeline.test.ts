@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
 import { createDatabase } from '../db/database';
 import { hashPassword, verifyPassword, signAccessToken, verifyAccessToken, validateSafeExternalUrl } from '../auth/security';
 import { parseGreenhouseJob, parseLeverJob, parseAshbyJob, canonicalizeUrl } from './normalizer';
@@ -13,6 +14,7 @@ import {
   enqueueAndRunApplicationAgent,
   submitUserAnswersAndResume,
 } from '../agent/applicationAgent';
+import { extractTextFromPdfBuffer } from '../agent/pdfResumeParser';
 import type { Subscription } from '../../shared/types';
 
 test('ATS adapters normalize Greenhouse, Lever, and Ashby payloads consistently', () => {
@@ -441,4 +443,51 @@ test('Agentic application pipeline pauses for missing dossier info, learns answe
     db.close();
   }
 });
+
+test('PDF resume parser extracts text from FlateDecode + ToUnicode PDFs and rejects invalid/encrypted/scanned files', () => {
+  // 1. FlateDecode content stream + ToUnicode CMap + kerning TJ array
+  const contentStream = Buffer.from(
+    'BT /F1 12 Tf 72 720 Td [(JORDAN) -200 (PARK)] TJ 0 -18 Td (Backend Software Engineer - Python & Go) Tj T* <00410042> Tj ET',
+    'latin1',
+  );
+  const compressedContent = zlib.deflateSync(contentStream);
+  const cmapStream = Buffer.from(
+    'beginbfchar\n<0041> <0041>\n<0042> <0049>\nendbfchar',
+    'latin1',
+  );
+  const compressedCmap = zlib.deflateSync(cmapStream);
+
+  const flatePdf = Buffer.concat([
+    Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Filter /FlateDecode /Length ', 'latin1'),
+    Buffer.from(String(compressedContent.length), 'latin1'),
+    Buffer.from(' >>\nstream\n', 'latin1'),
+    compressedContent,
+    Buffer.from('\nendstream\nendobj\n5 0 obj\n<< /Filter /FlateDecode /Length ', 'latin1'),
+    Buffer.from(String(compressedCmap.length), 'latin1'),
+    Buffer.from(' >>\nstream\n', 'latin1'),
+    compressedCmap,
+    Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+
+  const parsed = extractTextFromPdfBuffer(flatePdf);
+  assert.equal(parsed.pageCount, 1);
+  assert.ok(parsed.text.includes('JORDAN PARK'));
+  assert.ok(parsed.text.includes('Backend Software Engineer - Python & Go'));
+  assert.ok(parsed.text.includes('AI'));
+
+  // 2. Invalid non-PDF header
+  assert.throws(() => extractTextFromPdfBuffer(Buffer.from('not a pdf file')), /Invalid PDF/);
+
+  // 3. Encrypted PDF
+  const encryptedPdf = Buffer.from('%PDF-1.7\n1 0 obj << /Encrypt 2 0 R >> endobj\n%%EOF', 'latin1');
+  assert.throws(() => extractTextFromPdfBuffer(encryptedPdf), /password-protected|encrypted/i);
+
+  // 4. Scanned / image-only PDF (no selectable text)
+  const scannedPdf = Buffer.from(
+    '%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Subtype /Image >> stream\n\x00\x01\x02\nendstream endobj\n%%EOF',
+    'latin1',
+  );
+  assert.throws(() => extractTextFromPdfBuffer(scannedPdf), /No selectable text/);
+});
+
 

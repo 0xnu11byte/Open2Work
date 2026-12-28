@@ -1,6 +1,8 @@
 import Database from 'better-sqlite3';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { configureJwtSecret, hasEnvJwtSecret } from '../auth/security';
 
 export const DEFAULT_JOB_CATEGORIES = [
   { slug: 'sde-1', name: 'SDE I', description: 'Entry-level software development engineering roles' },
@@ -107,16 +109,261 @@ export const SEED_COMPANIES = [
 
 let dbInstance: Database.Database | null = null;
 
+const TABLE_COPY_ORDER = [
+  'users',
+  'admin_users',
+  'app_config',
+  'refresh_tokens',
+  'user_profiles',
+  'subscriptions',
+  'companies',
+  'job_sources',
+  'jobs',
+  'job_versions',
+  'job_categories',
+  'job_category_mappings',
+  'job_skills',
+  'user_saved_jobs',
+  'user_job_matches',
+  'notifications',
+  'notification_preferences',
+  'notification_deliveries',
+  'crawl_runs',
+  'crawl_errors',
+  'audit_logs',
+  'candidate_dossier',
+  'candidate_custom_answers',
+  'job_applications',
+  'tailored_resumes',
+] as const;
+
+function isDatabaseHealthy(filePath: string): boolean {
+  let checkDb: Database.Database | null = null;
+  try {
+    checkDb = new Database(filePath, { readonly: true });
+    checkDb.pragma('busy_timeout = 5000');
+    const results = checkDb.pragma('integrity_check') as Array<{ integrity_check?: string }>;
+    return results.length === 1 && results[0]?.integrity_check === 'ok';
+  } catch {
+    return false;
+  } finally {
+    try {
+      checkDb?.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+function repairDatabaseFile(targetPath: string): void {
+  const repairedPath = `${targetPath}.repaired-${Date.now()}`;
+  const backupPath = `${targetPath}.corrupt-${Date.now()}`;
+  let src: Database.Database | null = null;
+  let dst: Database.Database | null = null;
+
+  try {
+    console.warn(`[Open2Work.ai] Detected SQLite integrity issue in ${targetPath}; rebuilding clean database...`);
+    src = new Database(targetPath, { readonly: true });
+    src.pragma('busy_timeout = 5000');
+
+    dst = new Database(repairedPath);
+    dst.pragma('journal_mode = WAL');
+    dst.pragma('synchronous = FULL');
+    dst.pragma('foreign_keys = OFF');
+    runMigrations(dst);
+
+    for (const table of TABLE_COPY_ORDER) {
+      let exists = false;
+      try {
+        exists = Boolean(
+          src.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table),
+        );
+      } catch {
+        exists = false;
+      }
+      if (!exists) continue;
+
+      const dstCols = (dst.pragma(`table_info(${table})`) as Array<{ name: string }>).map((c) => c.name);
+      const srcCols = new Set(
+        (src.pragma(`table_info(${table})`) as Array<{ name: string }>).map((c) => c.name),
+      );
+      const sharedCols = dstCols.filter((c) => srcCols.has(c));
+      if (sharedCols.length === 0) continue;
+
+      const hasIdCol = srcCols.has('id');
+      const colList = sharedCols.map((c) => `"${c}"`).join(', ');
+      const placeholders = sharedCols.map(() => '?').join(', ');
+      const insertStmt = dst.prepare(`INSERT OR IGNORE INTO "${table}" (${colList}) VALUES (${placeholders})`);
+
+      let copied = 0;
+      let skipped = 0;
+
+      if (hasIdCol) {
+        let ids: number[] = [];
+        try {
+          ids = (src.prepare(`SELECT id FROM "${table}" ORDER BY id`).all() as Array<{ id: number }>).map(
+            (r) => r.id,
+          );
+        } catch {
+          ids = [];
+        }
+        const readRow = src.prepare(`SELECT ${colList} FROM "${table}" WHERE id = ?`);
+        for (const id of ids) {
+          try {
+            const row = readRow.get(id) as Record<string, unknown> | undefined;
+            if (row) {
+              insertStmt.run(...sharedCols.map((c) => row[c]));
+              copied += 1;
+            }
+          } catch {
+            skipped += 1;
+          }
+        }
+      } else {
+        try {
+          const rows = src.prepare(`SELECT ${colList} FROM "${table}"`).all() as Array<Record<string, unknown>>;
+          for (const row of rows) {
+            try {
+              insertStmt.run(...sharedCols.map((c) => row[c]));
+              copied += 1;
+            } catch {
+              skipped += 1;
+            }
+          }
+        } catch {
+          skipped += 1;
+        }
+      }
+
+      if (skipped > 0) {
+        console.warn(`[Open2Work.ai] Repair ${table}: recovered ${copied}, skipped ${skipped} unreadable row(s).`);
+      }
+    }
+
+    // Re-sync sqlite_sequence cleanly and prune orphaned FK rows
+    dst.pragma('foreign_keys = ON');
+    const cleanJobIds = new Set(
+      (dst.prepare(`SELECT id FROM jobs`).all() as Array<{ id: number }>).map((r) => r.id),
+    );
+    const jobChildTables = [
+      'job_versions',
+      'job_category_mappings',
+      'job_skills',
+      'user_saved_jobs',
+      'user_job_matches',
+      'notifications',
+      'job_applications',
+      'tailored_resumes',
+    ];
+    for (const child of jobChildTables) {
+      const childRows = dst.prepare(`SELECT rowid, job_id FROM "${child}"`).all() as Array<{
+        rowid: number;
+        job_id: number | null;
+      }>;
+      const del = dst.prepare(`DELETE FROM "${child}" WHERE rowid = ?`);
+      for (const r of childRows) {
+        if (r.job_id !== null && !cleanJobIds.has(r.job_id)) {
+          del.run(r.rowid);
+        }
+      }
+    }
+
+    // Refresh sqlite_sequence to match recovered max IDs
+    dst.exec(`DELETE FROM sqlite_sequence`);
+    const seqInsert = dst.prepare(`INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)`);
+    for (const table of TABLE_COPY_ORDER) {
+      const cols = new Set((dst.pragma(`table_info(${table})`) as Array<{ name: string }>).map((c) => c.name));
+      if (!cols.has('id')) continue;
+      const maxRow = dst.prepare(`SELECT MAX(id) AS m FROM "${table}"`).get() as { m: number | null };
+      if (maxRow.m && maxRow.m > 0) {
+        seqInsert.run(table, maxRow.m);
+      }
+    }
+
+    seedDefaults(dst);
+    dst.pragma('wal_checkpoint(TRUNCATE)');
+    const verify = dst.pragma('integrity_check') as Array<{ integrity_check?: string }>;
+    if (!(verify.length === 1 && verify[0]?.integrity_check === 'ok')) {
+      throw new Error('Repaired database failed integrity verification.');
+    }
+
+    src.close();
+    src = null;
+    dst.close();
+    dst = null;
+
+    if (fs.existsSync(targetPath)) {
+      fs.renameSync(targetPath, backupPath);
+    }
+    for (const suffix of ['-wal', '-shm']) {
+      const sidecar = `${targetPath}${suffix}`;
+      if (fs.existsSync(sidecar)) {
+        fs.unlinkSync(sidecar);
+      }
+      const repairedSidecar = `${repairedPath}${suffix}`;
+      if (fs.existsSync(repairedSidecar)) {
+        fs.unlinkSync(repairedSidecar);
+      }
+    }
+    fs.renameSync(repairedPath, targetPath);
+    console.log(`[Open2Work.ai] Database repaired successfully. Corrupt copy archived at ${backupPath}`);
+  } catch (err) {
+    console.error('[Open2Work.ai] Database repair failed:', err);
+    try {
+      src?.close();
+    } catch {}
+    try {
+      dst?.close();
+    } catch {}
+    for (const suffix of ['', '-wal', '-shm']) {
+      const tmp = `${repairedPath}${suffix}`;
+      if (fs.existsSync(tmp)) {
+        try {
+          fs.unlinkSync(tmp);
+        } catch {}
+      }
+    }
+  }
+}
+
+function ensurePersistentJwtSecret(db: Database.Database): void {
+  if (hasEnvJwtSecret()) return;
+  const row = db.prepare(`SELECT value FROM app_config WHERE key = 'jwt_signing_secret'`).get() as
+    | { value: string }
+    | undefined;
+  if (row?.value && row.value.length >= 32) {
+    configureJwtSecret(row.value);
+    return;
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  db.prepare(
+    `INSERT INTO app_config (key, value, updated_at) VALUES ('jwt_signing_secret', ?, ?)
+     ON CONFLICT(key) DO NOTHING`,
+  ).run(generated, new Date().toISOString());
+  const stored = db.prepare(`SELECT value FROM app_config WHERE key = 'jwt_signing_secret'`).get() as
+    | { value: string }
+    | undefined;
+  if (stored?.value) {
+    configureJwtSecret(stored.value);
+  }
+}
+
 export function createDatabase(dbPath?: string): Database.Database {
   const targetPath = dbPath ?? path.resolve(process.cwd(), 'data', 'open2work.db');
   if (targetPath !== ':memory:') {
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    if (fs.existsSync(targetPath) && !isDatabaseHealthy(targetPath)) {
+      repairDatabaseFile(targetPath);
+    }
   }
   const db = new Database(targetPath);
+  db.pragma('busy_timeout = 5000');
   db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = FULL');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   seedDefaults(db);
+  ensurePersistentJwtSecret(db);
   return db;
 }
 

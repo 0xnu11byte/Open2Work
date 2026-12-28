@@ -57,10 +57,31 @@ async function bootstrap() {
     });
   }
 
+  // Global error handler for API routes (prevents Express HTML errors or hung requests)
+  app.use((err: Error & { status?: number; code?: string }, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    console.error('[Open2Work.ai] Request error:', req.method, req.originalUrl, err.message);
+    if (req.path.startsWith('/api/')) {
+      const status = typeof err.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+      res.status(status).json({
+        error: status === 500 ? 'Internal server error. Please retry in a moment.' : err.message,
+      });
+      return;
+    }
+    next(err);
+  });
+
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[Open2Work.ai] Server listening on http://0.0.0.0:${PORT}`);
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Open2Work.ai] Unhandled promise rejection:', reason);
+});
 
 bootstrap().catch((err) => {
   console.error('[Open2Work.ai] Failed to start server:', err);

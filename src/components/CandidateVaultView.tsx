@@ -1,9 +1,11 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  AlertCircle,
   Bot,
   CheckCircle2,
   FileText,
   GraduationCap,
+  Loader2,
   MapPin,
   Plus,
   Save,
@@ -30,6 +32,7 @@ export function CandidateVaultView({ onUserUpdated, onMutated }: CandidateVaultV
   const [geminiConfigured, setGeminiConfigured] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [importingPdf, setImportingPdf] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [newQ, setNewQ] = useState('');
@@ -80,9 +83,38 @@ export function CandidateVaultView({ onUserUpdated, onMutated }: CandidateVaultV
     }
   };
 
-  const handleResumeUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleResumeUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (isPdf) {
+      if (file.size > 5 * 1024 * 1024) {
+        setFeedback({ type: 'err', text: 'PDF exceeds the 5 MB limit. Please upload a smaller resume PDF.' });
+        return;
+      }
+      setImportingPdf(true);
+      setFeedback(null);
+      try {
+        const res = await api.parseResumePdf(file);
+        updateField('masterResumeText', res.text);
+        const pageLabel = res.pageCount === 1 ? '1 page' : `${res.pageCount} pages`;
+        setFeedback({
+          type: 'ok',
+          text: `Imported "${res.fileName}" (${pageLabel}, ${res.characterCount.toLocaleString()} chars)${res.warning ? ` — ${res.warning}` : ''}. Click Save Vault to persist.`,
+        });
+      } catch (err) {
+        setFeedback({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Unable to extract text from this PDF resume.',
+        });
+      } finally {
+        setImportingPdf(false);
+      }
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
@@ -92,7 +124,6 @@ export function CandidateVaultView({ onUserUpdated, onMutated }: CandidateVaultV
       }
     };
     reader.readAsText(file);
-    e.target.value = '';
   };
 
   const handleAddCustomAnswer = async (e: FormEvent) => {
@@ -151,7 +182,11 @@ export function CandidateVaultView({ onUserUpdated, onMutated }: CandidateVaultV
               : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
           }`}
         >
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          {feedback.type === 'ok' ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          ) : (
+            <AlertCircle className="h-4 w-4 shrink-0" />
+          )}
           <span>{feedback.text}</span>
         </div>
       )}
@@ -645,16 +680,29 @@ export function CandidateVaultView({ onUserUpdated, onMutated }: CandidateVaultV
             <div>
               <h2 className="font-display text-base font-semibold text-white">Master Resume</h2>
               <p className="text-xs text-slate-400">
-                Paste your complete plain-text resume or upload a .txt / .md file. Your agent modifies a dedicated copy
-                per job without inventing fake experience.
+                Paste your resume or import a <span className="text-slate-200 font-medium">.pdf</span>, .txt, or .md file (max 5 MB). Your agent tailors a dedicated copy per job without inventing experience.
               </p>
             </div>
           </div>
 
-          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer">
-            <Upload className="h-3.5 w-3.5" />
-            Import .txt / .md
-            <input type="file" accept=".txt,.md,text/plain,text/markdown" onChange={handleResumeUpload} className="hidden" />
+          <label
+            className={`inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 cursor-pointer ${
+              importingPdf ? 'opacity-60 pointer-events-none' : ''
+            }`}
+          >
+            {importingPdf ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Upload className="h-3.5 w-3.5" />
+            )}
+            {importingPdf ? 'Extracting PDF...' : 'Import PDF / .txt / .md'}
+            <input
+              type="file"
+              accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+              onChange={handleResumeUpload}
+              disabled={importingPdf}
+              className="hidden"
+            />
           </label>
         </div>
 

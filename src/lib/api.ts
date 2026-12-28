@@ -314,6 +314,21 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+  parseResumePdf: (file: File) =>
+    request<{
+      fileName: string;
+      text: string;
+      pageCount: number;
+      characterCount: number;
+      warning?: string;
+    }>('/dossier/parse-resume-pdf', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/pdf',
+        'X-File-Name': encodeURIComponent(file.name),
+      },
+      body: file,
+    }),
   addCustomAnswer: (payload: { questionLabel: string; answerValue: string; category?: string }) =>
     request<{ customAnswers: CustomAnswerItem[] }>('/dossier/custom-answers', {
       method: 'POST',

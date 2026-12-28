@@ -2,10 +2,20 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import type { Request, Response, NextFunction } from 'express';
 
-const JWT_SECRET =
+let jwtSecret =
   process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16
     ? process.env.JWT_SECRET.trim()
     : crypto.randomBytes(32).toString('hex');
+
+export function hasEnvJwtSecret(): boolean {
+  return Boolean(process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16);
+}
+
+export function configureJwtSecret(secret: string): void {
+  if (secret && secret.trim().length >= 16) {
+    jwtSecret = secret.trim();
+  }
+}
 
 const ACCESS_TOKEN_TTL_SECONDS = 60 * 30; // 30 minutes
 
@@ -66,7 +76,7 @@ export function signAccessToken(user: { id: number; email: string; isAdmin: bool
     }),
   );
   const signature = crypto
-    .createHmac('sha256', JWT_SECRET)
+    .createHmac('sha256', jwtSecret)
     .update(`${header}.${payload}`)
     .digest('base64url');
   return `${header}.${payload}.${signature}`;
@@ -78,7 +88,7 @@ export function verifyAccessToken(token: string): AccessTokenPayload | null {
     if (parts.length !== 3) return null;
     const [header, payload, signature] = parts;
     const expected = crypto
-      .createHmac('sha256', JWT_SECRET)
+      .createHmac('sha256', jwtSecret)
       .update(`${header}.${payload}`)
       .digest();
     const actual = Buffer.from(signature, 'base64url');

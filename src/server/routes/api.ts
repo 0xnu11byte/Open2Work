@@ -1,4 +1,4 @@
-import { Router, type Request, type Response, type NextFunction } from 'express';
+import express, { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import {
@@ -35,6 +35,7 @@ import {
   submitUserAnswersAndResume,
 } from '../agent/applicationAgent';
 import { getGeminiAvailability } from '../agent/resumeTailor';
+import { extractTextFromPdfBuffer } from '../agent/pdfResumeParser';
 import { realtimeHub } from '../realtime/events';
 import type {
   AgentOverviewStats,
@@ -167,6 +168,14 @@ export function createApiRouter(db: Database.Database): Router {
   const router = Router();
   const authRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
   const crawlRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 15 });
+
+  function asyncHandler(
+    fn: (req: AuthedRequest, res: Response, next: NextFunction) => Promise<void>,
+  ) {
+    return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+      Promise.resolve(fn(req, res, next)).catch(next);
+    };
+  }
 
   function getUserById(userId: number): User | null {
     const row = db
@@ -585,7 +594,7 @@ export function createApiRouter(db: Database.Database): Router {
     });
   });
 
-  router.put('/profile', requireAuth, async (req: AuthedRequest, res) => {
+  router.put('/profile', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const parsed = profileSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid profile data.' });
@@ -666,12 +675,16 @@ export function createApiRouter(db: Database.Database): Router {
             d.employmentType,
             d.notificationFrequency,
           );
-        await recomputeMatchesForSubscription(db, Number(ins.lastInsertRowid));
+        try {
+          await recomputeMatchesForSubscription(db, Number(ins.lastInsertRowid));
+        } catch (err) {
+          console.error('[Open2Work.ai] Initial subscription matching warning:', err);
+        }
       }
     }
 
     res.json({ ok: true, user: getUserById(userId) });
-  });
+  }));
 
   // Helper to hydrate JobRecord list for a user
   function hydrateJobRows(
@@ -967,7 +980,7 @@ export function createApiRouter(db: Database.Database): Router {
     });
   });
 
-  router.post('/jobs/:id/classify', requireAuth, async (req: AuthedRequest, res) => {
+  router.post('/jobs/:id/classify', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const job = db
       .prepare(`SELECT id, title, department, description, requirements FROM jobs WHERE id = ?`)
@@ -1005,7 +1018,7 @@ export function createApiRouter(db: Database.Database): Router {
     tx();
 
     res.json({ classification: result });
-  });
+  }));
 
   // Subscriptions CRUD
   function hydrateSubscriptions(userId: number): Subscription[] {
@@ -1051,7 +1064,7 @@ export function createApiRouter(db: Database.Database): Router {
     res.json({ subscriptions: hydrateSubscriptions(req.authUser!.id) });
   });
 
-  router.post('/subscriptions', requireAuth, async (req: AuthedRequest, res) => {
+  router.post('/subscriptions', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const parsed = subscriptionSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid subscription data.' });
@@ -1096,9 +1109,9 @@ export function createApiRouter(db: Database.Database): Router {
     const { matchedCount } = await recomputeMatchesForSubscription(db, subscriptionId);
     const created = hydrateSubscriptions(req.authUser!.id).find((s) => s.id === subscriptionId);
     res.status(201).json({ subscription: created, matchedCount });
-  });
+  }));
 
-  router.put('/subscriptions/:id', requireAuth, async (req: AuthedRequest, res) => {
+  router.put('/subscriptions/:id', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const existing = db
       .prepare(`SELECT id FROM subscriptions WHERE id = ? AND user_id = ?`)
@@ -1149,9 +1162,9 @@ export function createApiRouter(db: Database.Database): Router {
     const { matchedCount } = await recomputeMatchesForSubscription(db, id);
     const updated = hydrateSubscriptions(req.authUser!.id).find((s) => s.id === id);
     res.json({ subscription: updated, matchedCount });
-  });
+  }));
 
-  router.patch('/subscriptions/:id/status', requireAuth, async (req: AuthedRequest, res) => {
+  router.patch('/subscriptions/:id/status', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const isActive = Boolean(req.body?.isActive);
     const result = db
@@ -1167,7 +1180,7 @@ export function createApiRouter(db: Database.Database): Router {
     }
     const updated = hydrateSubscriptions(req.authUser!.id).find((s) => s.id === id);
     res.json({ subscription: updated });
-  });
+  }));
 
   router.delete('/subscriptions/:id', requireAuth, (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
@@ -1737,7 +1750,7 @@ export function createApiRouter(db: Database.Database): Router {
     res.json({ ok: true, sourceId, isActive });
   });
 
-  router.post('/admin/crawlers/:sourceId/run', requireAdmin, crawlRateLimit, async (req: AuthedRequest, res) => {
+  router.post('/admin/crawlers/:sourceId/run', requireAdmin, crawlRateLimit, asyncHandler(async (req: AuthedRequest, res) => {
     const sourceId = Number(req.params.sourceId);
     try {
       const result = await runCrawlForSource(db, sourceId);
@@ -1750,9 +1763,9 @@ export function createApiRouter(db: Database.Database): Router {
     } catch (err) {
       res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to run crawl.' });
     }
-  });
+  }));
 
-  router.post('/admin/crawlers/run-all', requireAdmin, crawlRateLimit, async (req: AuthedRequest, res) => {
+  router.post('/admin/crawlers/run-all', requireAdmin, crawlRateLimit, asyncHandler(async (req: AuthedRequest, res) => {
     const activeSources = db
       .prepare(`SELECT id FROM job_sources WHERE is_active = 1 ORDER BY id ASC`)
       .all() as Array<{ id: number }>;
@@ -1763,7 +1776,7 @@ export function createApiRouter(db: Database.Database): Router {
     );
     writeAudit(req.authUser!.id, 'admin.crawl.run_all', 'crawler', 'all', { count: results.length });
     res.json({ results });
-  });
+  }));
 
   router.get('/admin/crawlers/status', requireAdmin, (_req, res) => {
     res.json({
@@ -2010,6 +2023,35 @@ export function createApiRouter(db: Database.Database): Router {
     });
   });
 
+  router.post(
+    '/dossier/parse-resume-pdf',
+    requireAuth,
+    express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '5mb' }),
+    (req: AuthedRequest, res: Response) => {
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (buf.length === 0) {
+        res.status(400).json({ error: 'Please select a non-empty PDF file (max 5 MB).' });
+        return;
+      }
+      try {
+        const parsed = extractTextFromPdfBuffer(buf);
+        const rawName = typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : 'resume.pdf';
+        const safeFileName = decodeURIComponent(rawName).replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 120) || 'resume.pdf';
+        res.json({
+          fileName: safeFileName,
+          text: parsed.text,
+          pageCount: parsed.pageCount,
+          characterCount: parsed.characterCount,
+          warning: parsed.warning,
+        });
+      } catch (err) {
+        res.status(422).json({
+          error: err instanceof Error ? err.message : 'Unable to extract text from this PDF.',
+        });
+      }
+    },
+  );
+
   router.post('/dossier/custom-answers', requireAuth, (req: AuthedRequest, res) => {
     const schema = z.object({
       questionLabel: z.string().trim().min(2).max(200),
@@ -2089,7 +2131,7 @@ export function createApiRouter(db: Database.Database): Router {
     res.json({ application: app });
   });
 
-  router.post('/applications/apply/:jobId', requireAuth, async (req: AuthedRequest, res) => {
+  router.post('/applications/apply/:jobId', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const jobId = Number(req.params.jobId);
     if (!Number.isInteger(jobId) || jobId <= 0) {
       res.status(400).json({ error: 'Invalid job ID.' });
@@ -2117,9 +2159,9 @@ export function createApiRouter(db: Database.Database): Router {
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to start application agent.' });
     }
-  });
+  }));
 
-  router.post('/applications/:id/answers', requireAuth, async (req: AuthedRequest, res) => {
+  router.post('/applications/:id/answers', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const schema = z.object({
       answers: z.record(z.string(), z.string().max(4000)),
@@ -2142,9 +2184,9 @@ export function createApiRouter(db: Database.Database): Router {
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Application not found.' });
     }
-  });
+  }));
 
-  router.post('/applications/:id/regenerate-resume', requireAuth, async (req: AuthedRequest, res) => {
+  router.post('/applications/:id/regenerate-resume', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const existing = getApplicationById(db, id, req.authUser!.id);
     if (!existing) {
@@ -2158,7 +2200,7 @@ export function createApiRouter(db: Database.Database): Router {
     );
     const application = await processApplicationAgent(db, id, req.authUser!.id);
     res.json({ application });
-  });
+  }));
 
   router.post('/applications/:id/confirm-submitted', requireAuth, (req: AuthedRequest, res) => {
     const id = Number(req.params.id);

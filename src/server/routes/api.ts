@@ -810,6 +810,10 @@ export function createApiRouter(db: Database.Database): Router {
     const minMatch = Number(req.query.minMatchScore ?? 0);
     const matchedOnly = String(req.query.matchedOnly ?? '') === 'true';
     const discoveredDays = Number(req.query.discoveredDays ?? 0);
+    const postedDays = Number(req.query.postedDays ?? 0);
+    const postedFrom = String(req.query.postedFrom ?? '').trim();
+    const postedTo = String(req.query.postedTo ?? '').trim();
+    const sortBy = String(req.query.sortBy ?? '').trim();
 
     const conditions: string[] = [`j.status != 'closed'`];
     const params: unknown[] = [];
@@ -858,9 +862,21 @@ export function createApiRouter(db: Database.Database): Router {
     if (verifiedOnly) {
       conditions.push(`j.posted_at IS NOT NULL`);
     }
-    if (discoveredDays > 0) {
+    if (discoveredDays > 0 && Number.isFinite(discoveredDays)) {
       conditions.push(`j.first_seen_at >= datetime('now', ?)`);
-      params.push(`-${Math.min(365, discoveredDays)} days`);
+      params.push(`-${Math.min(365, Math.floor(discoveredDays))} days`);
+    }
+    if (postedDays > 0 && Number.isFinite(postedDays)) {
+      conditions.push(`j.posted_at IS NOT NULL AND datetime(j.posted_at) >= datetime('now', ?)`);
+      params.push(`-${Math.min(365, Math.floor(postedDays))} days`);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(postedFrom)) {
+      conditions.push(`j.posted_at IS NOT NULL AND substr(j.posted_at, 1, 10) >= ?`);
+      params.push(postedFrom);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(postedTo)) {
+      conditions.push(`j.posted_at IS NOT NULL AND substr(j.posted_at, 1, 10) <= ?`);
+      params.push(postedTo);
     }
     if (req.authUser && (matchedOnly || minMatch > 0)) {
       conditions.push(
@@ -890,7 +906,11 @@ export function createApiRouter(db: Database.Database): Router {
       );
       orderParams.push(req.authUser!.id);
     }
-    orderClauses.push(`j.first_seen_at DESC`);
+    if (sortBy === 'newest_posted') {
+      orderClauses.push(`CASE WHEN j.posted_at IS NULL THEN 1 ELSE 0 END ASC`, `datetime(j.posted_at) DESC`, `j.first_seen_at DESC`);
+    } else {
+      orderClauses.push(`j.first_seen_at DESC`);
+    }
     const orderBy = orderClauses.join(', ');
 
     const queryParams = [...params, ...orderParams, pageSize, offset];

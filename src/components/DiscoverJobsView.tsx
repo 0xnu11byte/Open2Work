@@ -28,6 +28,10 @@ export function DiscoverJobsView({ onInspectJob, onToggleSave, onAgentApply, ref
   const [employment, setEmployment] = useState('any');
   const [statusFilter, setStatusFilter] = useState('');
   const [discoveredDays, setDiscoveredDays] = useState('');
+  const [postedDays, setPostedDays] = useState('');
+  const [postedFrom, setPostedFrom] = useState('');
+  const [postedTo, setPostedTo] = useState('');
+  const [sortBy, setSortBy] = useState<'newest_discovered' | 'newest_posted'>('newest_discovered');
   const [verifiedPosting, setVerifiedPosting] = useState(false);
   const [minMatchScore, setMinMatchScore] = useState(0);
 
@@ -54,6 +58,10 @@ export function DiscoverJobsView({ onInspectJob, onToggleSave, onAgentApply, ref
         employment: employment !== 'any' ? employment : undefined,
         status: statusFilter || undefined,
         discoveredDays: discoveredDays ? Number(discoveredDays) : undefined,
+        postedDays: postedDays && postedDays !== 'custom' ? Number(postedDays) : undefined,
+        postedFrom: postedDays === 'custom' && postedFrom ? postedFrom : undefined,
+        postedTo: postedDays === 'custom' && postedTo ? postedTo : undefined,
+        sortBy: sortBy !== 'newest_discovered' ? sortBy : undefined,
         verifiedPosting: verifiedPosting || undefined,
         minMatchScore: minMatchScore > 0 ? minMatchScore : undefined,
       })
@@ -69,7 +77,25 @@ export function DiscoverJobsView({ onInspectJob, onToggleSave, onAgentApply, ref
     return () => {
       active = false;
     };
-  }, [page, q, role, company, location, experience, workplace, employment, statusFilter, discoveredDays, verifiedPosting, minMatchScore, refreshTick]);
+  }, [
+    page,
+    q,
+    role,
+    company,
+    location,
+    experience,
+    workplace,
+    employment,
+    statusFilter,
+    discoveredDays,
+    postedDays,
+    postedFrom,
+    postedTo,
+    sortBy,
+    verifiedPosting,
+    minMatchScore,
+    refreshTick,
+  ]);
 
   const resetFilters = () => {
     setQ('');
@@ -81,6 +107,10 @@ export function DiscoverJobsView({ onInspectJob, onToggleSave, onAgentApply, ref
     setEmployment('any');
     setStatusFilter('');
     setDiscoveredDays('');
+    setPostedDays('');
+    setPostedFrom('');
+    setPostedTo('');
+    setSortBy('newest_discovered');
     setVerifiedPosting(false);
     setMinMatchScore(0);
     setPage(1);
@@ -165,7 +195,7 @@ export function DiscoverJobsView({ onInspectJob, onToggleSave, onAgentApply, ref
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 items-center">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 items-center">
           <select
             aria-label="Experience level"
             value={experience}
@@ -216,6 +246,30 @@ export function DiscoverJobsView({ onInspectJob, onToggleSave, onAgentApply, ref
           </select>
 
           <select
+            aria-label="Posted date"
+            value={postedDays}
+            onChange={(e) => {
+              const val = e.target.value;
+              setPostedDays(val);
+              if (val !== 'custom') {
+                setPostedFrom('');
+                setPostedTo('');
+              }
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-700 bg-[#091117] px-3 py-2 text-xs text-slate-200 focus:border-emerald-400 focus:outline-none"
+          >
+            <option value="">Any posted date</option>
+            <option value="1">Posted last 24h</option>
+            <option value="3">Posted last 3 days</option>
+            <option value="7">Posted last 7 days</option>
+            <option value="14">Posted last 14 days</option>
+            <option value="30">Posted last 30 days</option>
+            <option value="90">Posted last 90 days</option>
+            <option value="custom">Custom date range</option>
+          </select>
+
+          <select
             aria-label="Discovery window"
             value={discoveredDays}
             onChange={(e) => {
@@ -262,19 +316,70 @@ export function DiscoverJobsView({ onInspectJob, onToggleSave, onAgentApply, ref
           </select>
         </div>
 
+        {postedDays === 'custom' && (
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-800 bg-[#091117]/80 px-3.5 py-2.5 text-xs">
+            <span className="text-slate-400 font-medium">Posted between:</span>
+            <label className="inline-flex items-center gap-2 text-slate-300">
+              <span className="text-slate-500">From</span>
+              <input
+                type="date"
+                aria-label="Posted from date"
+                value={postedFrom}
+                max={postedTo || undefined}
+                onChange={(e) => {
+                  setPostedFrom(e.target.value);
+                  setPage(1);
+                }}
+                className="rounded-md border border-slate-700 bg-[#0b131b] px-2.5 py-1 text-xs text-white focus:border-emerald-400 focus:outline-none"
+              />
+            </label>
+            <label className="inline-flex items-center gap-2 text-slate-300">
+              <span className="text-slate-500">To</span>
+              <input
+                type="date"
+                aria-label="Posted to date"
+                value={postedTo}
+                min={postedFrom || undefined}
+                onChange={(e) => {
+                  setPostedTo(e.target.value);
+                  setPage(1);
+                }}
+                className="rounded-md border border-slate-700 bg-[#0b131b] px-2.5 py-1 text-xs text-white focus:border-emerald-400 focus:outline-none"
+              />
+            </label>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-800/80 text-xs">
-          <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={verifiedPosting}
-              onChange={(e) => {
-                setVerifiedPosting(e.target.checked);
-                setPage(1);
-              }}
-              className="rounded border-slate-600 bg-[#091117] text-emerald-500 focus:ring-emerald-400"
-            />
-            Verified original posting date only
-          </label>
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={verifiedPosting}
+                onChange={(e) => {
+                  setVerifiedPosting(e.target.checked);
+                  setPage(1);
+                }}
+                className="rounded border-slate-600 bg-[#091117] text-emerald-500 focus:ring-emerald-400"
+              />
+              Verified original posting date only
+            </label>
+            <label className="inline-flex items-center gap-2 text-slate-400">
+              <span>Sort:</span>
+              <select
+                aria-label="Sort jobs"
+                value={sortBy}
+                onChange={(e) => {
+                  setSortBy(e.target.value as 'newest_discovered' | 'newest_posted');
+                  setPage(1);
+                }}
+                className="rounded-md border border-slate-700 bg-[#091117] px-2.5 py-1 text-xs text-slate-200 focus:border-emerald-400 focus:outline-none"
+              >
+                <option value="newest_discovered">Recently discovered</option>
+                <option value="newest_posted">Recently posted</option>
+              </select>
+            </label>
+          </div>
           <button
             type="button"
             onClick={resetFilters}

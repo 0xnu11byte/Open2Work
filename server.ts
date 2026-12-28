@@ -1,0 +1,68 @@
+import 'dotenv/config';
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import path from 'node:path';
+import fs from 'node:fs';
+import { createServer as createViteServer } from 'vite';
+import { getDb } from './src/server/db/database';
+import { createApiRouter } from './src/server/routes/api';
+import { startBackgroundScheduler } from './src/server/crawler/engine';
+
+const PORT = Number(process.env.PORT || 3000);
+const isProduction = process.env.NODE_ENV === 'production';
+
+async function bootstrap() {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  // Security headers (iframe-compatible: no X-Frame-Options)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  app.use(express.json({ limit: '1mb' }));
+  app.use(cookieParser());
+
+  const db = getDb();
+  app.use('/api/v1', createApiRouter(db));
+
+  // Start background ATS scheduler
+  startBackgroundScheduler(db);
+
+  if (!isProduction) {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR !== 'true',
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build artifacts not found.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[Open2Work.ai] Server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+bootstrap().catch((err) => {
+  console.error('[Open2Work.ai] Failed to start server:', err);
+  process.exit(1);
+});

@@ -1,0 +1,6 @@
+{
+  "name": "Open2Work.ai",
+  "description": "Discover opportunities before everyone else. Near-real-time job discovery, ATS monitoring, classification, and personalized alerts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

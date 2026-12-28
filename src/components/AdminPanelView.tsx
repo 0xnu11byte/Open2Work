@@ -98,7 +98,7 @@ export function AdminPanelView({ user, onUserUpdated, onDataChanged }: AdminPane
       const res = await api.triggerSourceCrawl(company.sourceId);
       if (res.result.status === 'completed') {
         setFeedback(
-          `Scanned ${company.name} (${formatEnumLabel(company.atsProvider)}): fetched ${res.result.jobsFetched}, ${res.result.jobsNew} new, ${res.result.jobsUpdated} updated, ${res.result.jobsClosed} closed.`,
+          `Scanned ${company.name} (${formatEnumLabel(company.atsProvider)}): fetched ${res.result.jobsFetched}, ${res.result.jobsNew} new, ${res.result.jobsUpdated} updated, ${res.result.jobsClosed} closed. Saved persistently (${res.result.persistedJobCount ?? res.result.jobsFetched} active jobs stored).`,
         );
       } else {
         setError(`Scan for ${company.name} failed: ${res.result.errorMessage ?? 'Unknown error'}`);
@@ -119,8 +119,11 @@ export function AdminPanelView({ user, onUserUpdated, onDataChanged }: AdminPane
     try {
       const res = await api.triggerAllCrawls();
       const totalNew = res.results.reduce((acc, r) => acc + r.jobsNew, 0);
+      const totalUpdated = res.results.reduce((acc, r) => acc + (r.jobsUpdated ?? 0), 0);
       const totalFetched = res.results.reduce((acc, r) => acc + r.jobsFetched, 0);
-      setFeedback(`Scanned ${res.results.length} active sources: ${totalFetched} fetched, ${totalNew} newly discovered.`);
+      setFeedback(
+        `Scanned ${res.results.length} active sources: ${totalFetched} fetched, ${totalNew} new, ${totalUpdated} updated. All refreshed jobs saved persistently.`,
+      );
       await loadAdminData();
       onDataChanged();
     } catch (err) {

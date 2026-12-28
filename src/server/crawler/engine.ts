@@ -10,6 +10,7 @@ import { computeSubscriptionMatch } from '../pipeline/matcher';
 import { canonicalizeUrl, normalizeLocation, normalizeTitle } from '../pipeline/normalizer';
 import { dispatchJobNotification } from '../pipeline/notifications';
 import { triggerAutoApplyIfEligible } from '../agent/applicationAgent';
+import { checkpointDatabase } from '../db/database';
 import { realtimeHub } from '../realtime/events';
 import { getJobSourceAdapter, type SourceConfig } from './adapters';
 
@@ -200,6 +201,8 @@ export async function runCrawlForSource(
   jobsNew: number;
   jobsUpdated: number;
   jobsClosed: number;
+  persisted: boolean;
+  persistedJobCount: number;
   errorMessage?: string;
 }> {
   if (activeCrawlSources.has(sourceId)) {
@@ -356,9 +359,14 @@ export async function runCrawlForSource(
         workplace_type = @workplaceType,
         description = @description,
         requirements = @requirements,
+        salary_min = COALESCE(@salaryMin, salary_min),
+        salary_max = COALESCE(@salaryMax, salary_max),
+        currency = COALESCE(@currency, currency),
         experience_level = @experienceLevel,
         application_url = @applicationUrl,
         canonical_application_url = @canonicalApplicationUrl,
+        source_url = @sourceUrl,
+        posted_at = COALESCE(@postedAt, posted_at),
         last_seen_at = @lastSeenAt,
         last_modified_at = @lastModifiedAt,
         content_hash = @contentHash,
@@ -369,7 +377,12 @@ export async function runCrawlForSource(
     );
 
     const touchJobStmt = db.prepare(
-      `UPDATE jobs SET last_seen_at = ?, missed_scans_count = 0 WHERE id = ?`,
+      `UPDATE jobs
+       SET last_seen_at = ?,
+           missed_scans_count = 0,
+           status = CASE WHEN status = 'closed' THEN 'active' ELSE status END,
+           updated_at = CASE WHEN status = 'closed' THEN ? ELSE updated_at END
+       WHERE id = ?`,
     );
 
     const insertVersionStmt = db.prepare(
@@ -394,7 +407,7 @@ export async function runCrawlForSource(
 
         if (action.type === 'unchanged') {
           seenJobIds.add(action.existingId);
-          touchJobStmt.run(nowIso, action.existingId);
+          touchJobStmt.run(nowIso, nowIso, action.existingId);
           continue;
         }
 
@@ -497,9 +510,14 @@ export async function runCrawlForSource(
             workplaceType: job.workplaceType,
             description: job.description,
             requirements: job.requirements,
+            salaryMin: job.salaryMin,
+            salaryMax: job.salaryMax,
+            currency: job.currency,
             experienceLevel,
             applicationUrl: job.applicationUrl,
             canonicalApplicationUrl: canonicalizeUrl(job.applicationUrl),
+            sourceUrl: job.sourceUrl,
+            postedAt: job.postedAt,
             lastSeenAt: nowIso,
             lastModifiedAt: nowIso,
             contentHash: job.contentHash,
@@ -695,6 +713,23 @@ export async function runCrawlForSource(
        WHERE id = ?`,
     ).run(completedIso, jobsNew, completedIso, completedIso, sourceId);
 
+    const persistedJobCount = (
+      db
+        .prepare(`SELECT COUNT(*) AS c FROM jobs WHERE status != 'closed'`)
+        .get() as { c: number }
+    ).c;
+
+    const upsertConfig = db.prepare(
+      `INSERT INTO app_config (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    );
+    upsertConfig.run('last_persisted_scan_at', completedIso, completedIso);
+    upsertConfig.run('last_persisted_jobs_count', String(persistedJobCount), completedIso);
+    upsertConfig.run('last_persisted_source_id', String(sourceId), completedIso);
+
+    // Flush committed WAL frames into the main SQLite file so refreshed jobs survive restarts
+    checkpointDatabase(db, 'PASSIVE');
+
     realtimeHub.broadcast('crawler_status', {
       sourceId,
       companyName: sourceRow.company_name,
@@ -702,6 +737,8 @@ export async function runCrawlForSource(
       jobsNew,
       jobsUpdated,
       jobsClosed,
+      persisted: true,
+      persistedJobCount,
     });
 
     return {
@@ -711,6 +748,8 @@ export async function runCrawlForSource(
       jobsNew,
       jobsUpdated,
       jobsClosed,
+      persisted: true,
+      persistedJobCount,
     };
   } catch (err) {
     const durationMs = Date.now() - startedMs;
@@ -743,6 +782,8 @@ export async function runCrawlForSource(
       jobsNew: 0,
       jobsUpdated: 0,
       jobsClosed: 0,
+      persisted: false,
+      persistedJobCount: 0,
       errorMessage: message,
     };
   } finally {
@@ -754,8 +795,28 @@ export async function runCrawlBatch(
   db: Database.Database,
   sourceIds: number[],
   concurrency = 2,
-): Promise<Array<{ sourceId: number; status: string; jobsFetched: number; jobsNew: number; errorMessage?: string }>> {
-  const results: Array<{ sourceId: number; status: string; jobsFetched: number; jobsNew: number; errorMessage?: string }> = [];
+): Promise<
+  Array<{
+    sourceId: number;
+    status: string;
+    jobsFetched: number;
+    jobsNew: number;
+    jobsUpdated: number;
+    jobsClosed: number;
+    persisted: boolean;
+    errorMessage?: string;
+  }>
+> {
+  const results: Array<{
+    sourceId: number;
+    status: string;
+    jobsFetched: number;
+    jobsNew: number;
+    jobsUpdated: number;
+    jobsClosed: number;
+    persisted: boolean;
+    errorMessage?: string;
+  }> = [];
   const queue = [...sourceIds];
 
   async function worker() {
@@ -769,6 +830,9 @@ export async function runCrawlBatch(
           status: res.status,
           jobsFetched: res.jobsFetched,
           jobsNew: res.jobsNew,
+          jobsUpdated: res.jobsUpdated,
+          jobsClosed: res.jobsClosed,
+          persisted: res.persisted,
           errorMessage: res.errorMessage,
         });
       } catch (err) {
@@ -777,6 +841,9 @@ export async function runCrawlBatch(
           status: 'skipped',
           jobsFetched: 0,
           jobsNew: 0,
+          jobsUpdated: 0,
+          jobsClosed: 0,
+          persisted: false,
           errorMessage: err instanceof Error ? err.message : 'Skipped',
         });
       }
@@ -785,7 +852,27 @@ export async function runCrawlBatch(
 
   const workers = Array.from({ length: Math.min(concurrency, queue.length) }, () => worker());
   await Promise.all(workers);
+
+  const completedIso = new Date().toISOString();
+  const persistedJobCount = (
+    db.prepare(`SELECT COUNT(*) AS c FROM jobs WHERE status != 'closed'`).get() as { c: number }
+  ).c;
+  const upsertConfig = db.prepare(
+    `INSERT INTO app_config (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  );
+  upsertConfig.run('last_persisted_scan_at', completedIso, completedIso);
+  upsertConfig.run('last_persisted_jobs_count', String(persistedJobCount), completedIso);
+  checkpointDatabase(db, 'TRUNCATE');
+
   return results;
+}
+
+export function stopBackgroundScheduler(): void {
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+    schedulerTimer = null;
+  }
 }
 
 export function startBackgroundScheduler(db: Database.Database): void {

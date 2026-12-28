@@ -2037,12 +2037,23 @@ export function createApiRouter(db: Database.Database): Router {
         const parsed = extractTextFromPdfBuffer(buf);
         const rawName = typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : 'resume.pdf';
         const safeFileName = decodeURIComponent(rawName).replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 120) || 'resume.pdf';
+        const nowIso = new Date().toISOString();
+        db.prepare(
+          `INSERT INTO candidate_dossier (user_id, master_resume_pdf_name, master_resume_pdf_blob, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             master_resume_pdf_name = excluded.master_resume_pdf_name,
+             master_resume_pdf_blob = excluded.master_resume_pdf_blob,
+             updated_at = excluded.updated_at`,
+        ).run(req.authUser!.id, safeFileName, buf, nowIso);
+
         res.json({
           fileName: safeFileName,
           text: parsed.text,
           pageCount: parsed.pageCount,
           characterCount: parsed.characterCount,
           warning: parsed.warning,
+          pdfSaved: true,
         });
       } catch (err) {
         res.status(422).json({
@@ -2051,6 +2062,23 @@ export function createApiRouter(db: Database.Database): Router {
       }
     },
   );
+
+  router.get('/dossier/master-resume-pdf', requireAuth, (req: AuthedRequest, res: Response) => {
+    const row = db
+      .prepare(`SELECT master_resume_pdf_name, master_resume_pdf_blob FROM candidate_dossier WHERE user_id = ?`)
+      .get(req.authUser!.id) as { master_resume_pdf_name?: string; master_resume_pdf_blob?: Buffer | null } | undefined;
+
+    if (!row?.master_resume_pdf_blob || !Buffer.isBuffer(row.master_resume_pdf_blob) || row.master_resume_pdf_blob.length === 0) {
+      res.status(404).json({ error: 'No uploaded PDF resume found yet.' });
+      return;
+    }
+
+    const safeName = (row.master_resume_pdf_name || 'master-resume.pdf').replace(/[^a-zA-Z0-9._ -]/g, '_');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+    res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+    res.send(row.master_resume_pdf_blob);
+  });
 
   router.post('/dossier/custom-answers', requireAuth, (req: AuthedRequest, res) => {
     const schema = z.object({

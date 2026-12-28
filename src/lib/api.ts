@@ -276,14 +276,23 @@ export const api = {
         jobsNew: number;
         jobsUpdated: number;
         jobsClosed: number;
+        persisted?: boolean;
+        persistedJobCount?: number;
         errorMessage?: string;
       };
     }>(`/admin/crawlers/${sourceId}/run`, { method: 'POST' }),
   triggerAllCrawls: () =>
-    request<{ results: Array<{ sourceId: number; status: string; jobsFetched: number; jobsNew: number }> }>(
-      '/admin/crawlers/run-all',
-      { method: 'POST' },
-    ),
+    request<{
+      results: Array<{
+        sourceId: number;
+        status: string;
+        jobsFetched: number;
+        jobsNew: number;
+        jobsUpdated?: number;
+        jobsClosed?: number;
+        persisted?: boolean;
+      }>;
+    }>('/admin/crawlers/run-all', { method: 'POST' }),
   createCategory: (name: string, description: string) =>
     request<{ id: number; name: string }>('/admin/categories', {
       method: 'POST',
@@ -321,6 +330,7 @@ export const api = {
       pageCount: number;
       characterCount: number;
       warning?: string;
+      pdfSaved?: boolean;
     }>('/dossier/parse-resume-pdf', {
       method: 'POST',
       headers: {
@@ -329,6 +339,23 @@ export const api = {
       },
       body: file,
     }),
+  fetchMasterResumePdfBlob: async (): Promise<Blob> => {
+    const headers = new Headers();
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+    if (inMemoryAccessToken) {
+      headers.set('Authorization', `Bearer ${inMemoryAccessToken}`);
+    }
+    const response = await fetch('/api/v1/dossier/master-resume-pdf', {
+      method: 'GET',
+      headers,
+      credentials: 'include',
+    });
+    if (!response.ok) {
+      const errData = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new ApiError(errData.error || `Unable to load PDF preview (${response.status})`, response.status);
+    }
+    return response.blob();
+  },
   addCustomAnswer: (payload: { questionLabel: string; answerValue: string; category?: string }) =>
     request<{ customAnswers: CustomAnswerItem[] }>('/dossier/custom-answers', {
       method: 'POST',

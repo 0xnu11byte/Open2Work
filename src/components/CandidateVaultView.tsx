@@ -3,6 +3,9 @@ import {
   AlertCircle,
   Bot,
   CheckCircle2,
+  Download,
+  ExternalLink,
+  Eye,
   FileText,
   GraduationCap,
   Loader2,
@@ -13,6 +16,7 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { CandidateDossier, CustomAnswerItem, ScoreType, User } from '../shared/types';
@@ -33,6 +37,10 @@ export function CandidateVaultView({ onUserUpdated, onMutated }: CandidateVaultV
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [importingPdf, setImportingPdf] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [pdfPreviewName, setPdfPreviewName] = useState<string>('');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [newQ, setNewQ] = useState('');
@@ -56,6 +64,47 @@ export function CandidateVaultView({ onUserUpdated, onMutated }: CandidateVaultV
   useEffect(() => {
     void loadVault();
   }, []);
+
+  useEffect(() => {
+    if (!previewOpen) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setPreviewOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (pdfPreviewUrl) {
+        URL.revokeObjectURL(pdfPreviewUrl);
+      }
+    };
+  }, [pdfPreviewUrl]);
+
+  const handleOpenPreview = async () => {
+    if (!dossier) return;
+    setPreviewOpen(true);
+    if (pdfPreviewUrl) {
+      return;
+    }
+    if (dossier.hasMasterResumePdf) {
+      setPreviewLoading(true);
+      try {
+        const blob = await api.fetchMasterResumePdfBlob();
+        const url = URL.createObjectURL(blob);
+        setPdfPreviewUrl(url);
+        setPdfPreviewName(dossier.masterResumePdfName || 'master-resume.pdf');
+      } catch (err) {
+        setFeedback({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Unable to load saved PDF preview.',
+        });
+      } finally {
+        setPreviewLoading(false);
+      }
+    }
+  };
 
   const updateField = <K extends keyof CandidateDossier>(key: K, value: CandidateDossier[K]) => {
     setDossier((prev) => (prev ? { ...prev, [key]: value } : prev));
@@ -99,10 +148,25 @@ export function CandidateVaultView({ onUserUpdated, onMutated }: CandidateVaultV
       try {
         const res = await api.parseResumePdf(file);
         updateField('masterResumeText', res.text);
+        setDossier((prev) =>
+          prev
+            ? {
+                ...prev,
+                masterResumeText: res.text,
+                masterResumePdfName: res.fileName,
+                hasMasterResumePdf: true,
+              }
+            : prev,
+        );
+        if (pdfPreviewUrl) {
+          URL.revokeObjectURL(pdfPreviewUrl);
+        }
+        setPdfPreviewUrl(URL.createObjectURL(file));
+        setPdfPreviewName(res.fileName);
         const pageLabel = res.pageCount === 1 ? '1 page' : `${res.pageCount} pages`;
         setFeedback({
           type: 'ok',
-          text: `Imported "${res.fileName}" (${pageLabel}, ${res.characterCount.toLocaleString()} chars)${res.warning ? ` — ${res.warning}` : ''}. Click Save Vault to persist.`,
+          text: `Imported "${res.fileName}" (${pageLabel}, ${res.characterCount.toLocaleString()} chars)${res.warning ? ` — ${res.warning}` : ''}. Click the eye icon to preview the PDF or Save Vault to persist text.`,
         });
       } catch (err) {
         setFeedback({
@@ -685,25 +749,38 @@ export function CandidateVaultView({ onUserUpdated, onMutated }: CandidateVaultV
             </div>
           </div>
 
-          <label
-            className={`inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 cursor-pointer ${
-              importingPdf ? 'opacity-60 pointer-events-none' : ''
-            }`}
-          >
-            {importingPdf ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Upload className="h-3.5 w-3.5" />
+          <div className="flex items-center gap-2">
+            {(dossier.hasMasterResumePdf || pdfPreviewUrl || dossier.masterResumeText.trim().length > 0) && (
+              <button
+                type="button"
+                onClick={handleOpenPreview}
+                title={dossier.hasMasterResumePdf || pdfPreviewUrl ? 'Preview uploaded PDF' : 'Preview resume text'}
+                aria-label={dossier.hasMasterResumePdf || pdfPreviewUrl ? 'Preview uploaded PDF' : 'Preview resume text'}
+                className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-[#0b131b] p-2 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 hover:bg-slate-800/80 transition-colors cursor-pointer"
+              >
+                <Eye className="h-4 w-4" />
+              </button>
             )}
-            {importingPdf ? 'Extracting PDF...' : 'Import PDF / .txt / .md'}
-            <input
-              type="file"
-              accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
-              onChange={handleResumeUpload}
-              disabled={importingPdf}
-              className="hidden"
-            />
-          </label>
+            <label
+              className={`inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 cursor-pointer ${
+                importingPdf ? 'opacity-60 pointer-events-none' : ''
+              }`}
+            >
+              {importingPdf ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Upload className="h-3.5 w-3.5" />
+              )}
+              {importingPdf ? 'Extracting PDF...' : 'Import PDF / .txt / .md'}
+              <input
+                type="file"
+                accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+                onChange={handleResumeUpload}
+                disabled={importingPdf}
+                className="hidden"
+              />
+            </label>
+          </div>
         </div>
 
         <textarea
@@ -787,6 +864,91 @@ export function CandidateVaultView({ onUserUpdated, onMutated }: CandidateVaultV
           </div>
         )}
       </section>
+
+      {/* PDF / Resume Preview Modal */}
+      {previewOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Master Resume Preview"
+          onClick={() => setPreviewOpen(false)}
+        >
+          <div
+            className="flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0b131b] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-3.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FileText className="h-4 w-4 text-emerald-400 shrink-0" />
+                <span className="truncate font-display text-sm font-semibold text-white">
+                  {pdfPreviewName || dossier.masterResumePdfName || 'Master Resume Preview'}
+                </span>
+                {(pdfPreviewUrl || dossier.hasMasterResumePdf) && (
+                  <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 shrink-0">
+                    PDF Document
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {pdfPreviewUrl && (
+                  <>
+                    <a
+                      href={pdfPreviewUrl}
+                      download={pdfPreviewName || dossier.masterResumePdfName || 'master-resume.pdf'}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download
+                    </a>
+                    <a
+                      href={pdfPreviewUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Open
+                    </a>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewOpen(false)}
+                  aria-label="Close preview"
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto bg-[#081016] p-4">
+              {previewLoading ? (
+                <div className="flex h-full items-center justify-center gap-2 text-sm text-slate-400">
+                  <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                  Loading PDF document...
+                </div>
+              ) : pdfPreviewUrl ? (
+                <iframe
+                  src={pdfPreviewUrl}
+                  title="Master Resume PDF Preview"
+                  className="h-full w-full rounded-lg border border-slate-800 bg-white"
+                />
+              ) : (
+                <div className="mx-auto max-w-3xl rounded-xl border border-slate-800 bg-[#0e1720] p-8">
+                  <p className="mb-4 text-xs text-slate-400">
+                    Showing extracted resume text (upload a PDF to view the original formatted PDF document).
+                  </p>
+                  <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-slate-200">
+                    {dossier.masterResumeText}
+                  </pre>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </form>
   );
 }

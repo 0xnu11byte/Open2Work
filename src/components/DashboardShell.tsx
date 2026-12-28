@@ -139,14 +139,23 @@ export function DashboardShell({
         bumpRefresh();
       } else if (event.type === 'crawler_status') {
         const jobsNew = Number(event.data?.jobsNew ?? 0);
-        if (jobsNew > 0) {
+        const jobsUpdated = Number(event.data?.jobsUpdated ?? 0);
+        const jobsClosed = Number(event.data?.jobsClosed ?? 0);
+        const jobsFetched = Number(event.data?.jobsFetched ?? 0);
+        if (jobsNew > 0 || jobsUpdated > 0 || jobsClosed > 0) {
+          const parts: string[] = [];
+          if (jobsNew > 0) parts.push(`${jobsNew} new`);
+          if (jobsUpdated > 0) parts.push(`${jobsUpdated} updated`);
+          if (jobsClosed > 0) parts.push(`${jobsClosed} closed`);
           pushToast({
-            title: `${String(event.data?.companyName ?? 'ATS')} scan completed`,
-            message: `${jobsNew} new opening(s) discovered live.`,
+            title: `${String(event.data?.companyName ?? 'ATS')} scan saved`,
+            message: `${parts.join(', ')} — saved persistently.`,
             tone: 'info',
             actionLabel: 'Browse Jobs',
             targetTab: 'jobs',
           });
+          bumpRefresh();
+        } else if (jobsFetched > 0) {
           bumpRefresh();
         }
       }

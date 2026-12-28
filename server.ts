@@ -4,9 +4,9 @@ import cookieParser from 'cookie-parser';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createServer as createViteServer } from 'vite';
-import { getDb } from './src/server/db/database';
+import { checkpointDatabase, getDb } from './src/server/db/database';
 import { createApiRouter } from './src/server/routes/api';
-import { startBackgroundScheduler } from './src/server/crawler/engine';
+import { startBackgroundScheduler, stopBackgroundScheduler } from './src/server/crawler/engine';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
@@ -74,9 +74,38 @@ async function bootstrap() {
     next(err);
   });
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[Open2Work.ai] Server listening on http://0.0.0.0:${PORT}`);
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Open2Work.ai] Received ${signal}; checkpointing database and shutting down...`);
+    stopBackgroundScheduler();
+    server.close(() => {
+      try {
+        checkpointDatabase(db, 'TRUNCATE');
+        db.close();
+      } catch {
+        // ignore close errors on exit
+      }
+      process.exit(0);
+    });
+    setTimeout(() => {
+      try {
+        checkpointDatabase(db, 'TRUNCATE');
+        db.close();
+      } catch {
+        // ignore
+      }
+      process.exit(0);
+    }, 3000).unref();
+  };
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
 process.on('unhandledRejection', (reason) => {

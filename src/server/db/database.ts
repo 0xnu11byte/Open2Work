@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { configureJwtSecret, hasEnvJwtSecret } from '../auth/security';
+import { MAJOR_COMPANIES_CATALOG } from './companyCatalog';
 
 export const DEFAULT_JOB_CATEGORIES = [
   { slug: 'sde-1', name: 'SDE I', description: 'Entry-level software development engineering roles' },
@@ -348,6 +349,19 @@ function ensurePersistentJwtSecret(db: Database.Database): void {
   }
 }
 
+export function checkpointDatabase(
+  db: Database.Database,
+  mode: 'PASSIVE' | 'FULL' | 'RESTART' | 'TRUNCATE' = 'TRUNCATE',
+): void {
+  try {
+    if (db.name && db.name !== ':memory:') {
+      db.pragma(`wal_checkpoint(${mode})`);
+    }
+  } catch {
+    // Active readers may defer WAL truncation until the next checkpoint
+  }
+}
+
 export function createDatabase(dbPath?: string): Database.Database {
   const targetPath = dbPath ?? path.resolve(process.cwd(), 'data', 'open2work.db');
   if (targetPath !== ':memory:') {
@@ -364,6 +378,7 @@ export function createDatabase(dbPath?: string): Database.Database {
   runMigrations(db);
   seedDefaults(db);
   ensurePersistentJwtSecret(db);
+  checkpointDatabase(db, 'TRUNCATE');
   return db;
 }
 
@@ -677,6 +692,8 @@ export function runMigrations(db: Database.Database): void {
       current_location TEXT NOT NULL DEFAULT '',
       master_resume_text TEXT NOT NULL DEFAULT '',
       master_resume_updated_at TEXT,
+      master_resume_pdf_name TEXT NOT NULL DEFAULT '',
+      master_resume_pdf_blob BLOB,
       auto_apply_enabled INTEGER NOT NULL DEFAULT 0,
       auto_apply_min_score INTEGER NOT NULL DEFAULT 75,
       auto_tailor_resume INTEGER NOT NULL DEFAULT 1,
@@ -752,6 +769,20 @@ export function runMigrations(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_applications_user_status ON job_applications(user_id, status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_custom_answers_user ON candidate_custom_answers(user_id);
   `);
+
+  ensureDossierPdfColumns(db);
+}
+
+function ensureDossierPdfColumns(db: Database.Database): void {
+  const cols = new Set(
+    (db.pragma('table_info(candidate_dossier)') as Array<{ name: string }>).map((c) => c.name),
+  );
+  if (!cols.has('master_resume_pdf_name')) {
+    db.exec(`ALTER TABLE candidate_dossier ADD COLUMN master_resume_pdf_name TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!cols.has('master_resume_pdf_blob')) {
+    db.exec(`ALTER TABLE candidate_dossier ADD COLUMN master_resume_pdf_blob BLOB`);
+  }
 }
 
 function seedDefaults(db: Database.Database): void {
@@ -771,7 +802,7 @@ function seedDefaults(db: Database.Database): void {
     INSERT OR IGNORE INTO job_sources (
       company_id, ats_provider, ats_identifier, source_url, is_active, scan_health
     ) VALUES (
-      @companyId, @atsProvider, @atsIdentifier, @sourceUrl, 1, 'pending'
+      @companyId, @atsProvider, @atsIdentifier, @sourceUrl, @sourceActive, 'pending'
     )
   `);
 
@@ -788,6 +819,20 @@ function seedDefaults(db: Database.Database): void {
           atsProvider: company.atsProvider,
           atsIdentifier: company.atsIdentifier,
           sourceUrl: company.sourceUrl,
+          sourceActive: 1,
+        });
+      }
+    }
+    for (const company of MAJOR_COMPANIES_CATALOG) {
+      insertCompany.run(company);
+      const row = selectCompanyId.get(company.slug) as { id: number } | undefined;
+      if (row) {
+        insertSource.run({
+          companyId: row.id,
+          atsProvider: company.atsProvider,
+          atsIdentifier: company.atsIdentifier,
+          sourceUrl: company.sourceUrl,
+          sourceActive: company.pollable ? 1 : 0,
         });
       }
     }

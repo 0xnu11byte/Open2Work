@@ -35,7 +35,20 @@ export function getCandidateDossier(db: Database.Database, userId: number): Cand
     .get(userId) as { id: number; email: string; full_name: string } | undefined;
 
   const row = db
-    .prepare(`SELECT * FROM candidate_dossier WHERE user_id = ?`)
+    .prepare(
+      `SELECT user_id, phone, linkedin_url, github_url, portfolio_url,
+              address_line1, address_city, address_state, address_postal_code, address_country,
+              tenth_school, tenth_year, tenth_score_type, tenth_score,
+              twelfth_school, twelfth_year, twelfth_score_type, twelfth_score,
+              degree_name, degree_major, degree_institution, degree_year, degree_score_type, degree_score,
+              years_of_experience, work_authorized, requires_sponsorship, willing_to_relocate,
+              notice_period, expected_salary, current_location,
+              master_resume_text, master_resume_updated_at, master_resume_pdf_name,
+              CASE WHEN master_resume_pdf_blob IS NOT NULL AND length(master_resume_pdf_blob) > 0 THEN 1 ELSE 0 END AS has_master_resume_pdf,
+              auto_apply_enabled, auto_apply_min_score, auto_tailor_resume, pause_for_missing_info,
+              submit_mode, daily_application_cap, updated_at
+       FROM candidate_dossier WHERE user_id = ?`,
+    )
     .get(userId) as Record<string, unknown> | undefined;
 
   return {
@@ -74,6 +87,8 @@ export function getCandidateDossier(db: Database.Database, userId: number): Cand
     currentLocation: String(row?.current_location ?? ''),
     masterResumeText: String(row?.master_resume_text ?? ''),
     masterResumeUpdatedAt: row?.master_resume_updated_at ? String(row.master_resume_updated_at) : null,
+    masterResumePdfName: String(row?.master_resume_pdf_name ?? ''),
+    hasMasterResumePdf: Boolean(row?.has_master_resume_pdf),
     autoApplyEnabled: row ? Boolean(row.auto_apply_enabled) : false,
     autoApplyMinScore: row ? Number(row.auto_apply_min_score) : 75,
     autoTailorResume: row ? Boolean(row.auto_tailor_resume) : true,

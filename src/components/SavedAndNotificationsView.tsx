@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Bell, Check, CheckCheck, ExternalLink, Shield } from 'lucide-react';
+import { Bell, Check, CheckCheck, ExternalLink, Search, Shield } from 'lucide-react';
 import { api, ApiError, formatEnumLabel, formatLocalTime, formatRelativeTime } from '../lib/api';
 import type {
   Company,
@@ -378,6 +378,8 @@ export function NotificationsView({ onMutated }: { onMutated: () => void }) {
 export function CompaniesView() {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'live_ats' | 'portals'>('all');
 
   useEffect(() => {
     api
@@ -386,13 +388,72 @@ export function CompaniesView() {
       .finally(() => setLoading(false));
   }, []);
 
+  const isLiveAts = (c: Company) =>
+    c.sourceActive || c.atsProvider === 'greenhouse' || c.atsProvider === 'lever' || c.atsProvider === 'ashby';
+
+  const liveAtsCount = companies.filter(isLiveAts).length;
+  const portalCount = companies.length - liveAtsCount;
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const filtered = companies.filter((c) => {
+    if (filterMode === 'live_ats' && !isLiveAts(c)) return false;
+    if (filterMode === 'portals' && isLiveAts(c)) return false;
+    if (!normalizedQuery) return true;
+    return (
+      c.name.toLowerCase().includes(normalizedQuery) ||
+      c.atsProvider.toLowerCase().includes(normalizedQuery) ||
+      c.atsIdentifier.toLowerCase().includes(normalizedQuery)
+    );
+  });
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold tracking-tight text-white">Monitored Companies</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Official career pages and public ATS boards tracked by Open2Work.
-        </p>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-white">Monitored Companies</h1>
+          <p className="mt-1 text-sm text-slate-400">
+            {loading
+              ? 'Loading official career pages and ATS boards...'
+              : `${companies.length} companies in directory · ${liveAtsCount} live ATS feeds · ${portalCount} official career portals`}
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search companies..."
+              aria-label="Search companies"
+              className="w-full sm:w-56 rounded-lg border border-slate-700 bg-[#091117] pl-9 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-[#1ED760] focus:outline-none"
+            />
+          </div>
+
+          <div className="inline-flex rounded-lg border border-slate-800 bg-[#091117] p-0.5 text-xs">
+            {(
+              [
+                { id: 'all', label: `All (${companies.length})` },
+                { id: 'live_ats', label: `Live ATS (${liveAtsCount})` },
+                { id: 'portals', label: `Portals (${portalCount})` },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setFilterMode(opt.id)}
+                className={`rounded-md px-2.5 py-1.5 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  filterMode === opt.id
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       <div className="rounded-xl border border-slate-800 bg-[#0e1720] overflow-x-auto">
@@ -400,8 +461,8 @@ export function CompaniesView() {
           <thead className="border-b border-slate-800 text-xs text-slate-400">
             <tr>
               <th className="py-3.5 px-5 font-medium">Company</th>
-              <th className="py-3.5 px-4 font-medium">ATS Adapter</th>
-              <th className="py-3.5 px-4 font-medium">Scan Health</th>
+              <th className="py-3.5 px-4 font-medium">Source / Adapter</th>
+              <th className="py-3.5 px-4 font-medium">Scan Status</th>
               <th className="py-3.5 px-4 text-right font-medium">Active Jobs</th>
               <th className="py-3.5 px-4 text-right font-medium">Last Successful Scan</th>
               <th className="py-3.5 px-5 text-right font-medium">Career Page</th>
@@ -414,47 +475,68 @@ export function CompaniesView() {
                   Loading monitored companies...
                 </td>
               </tr>
+            ) : filtered.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="py-8 text-center text-xs text-slate-500">
+                  No companies match your search filter.
+                </td>
+              </tr>
             ) : (
-              companies.map((c) => (
-                <tr key={c.id} className="hover:bg-slate-800/30 transition-colors">
-                  <td className="py-3.5 px-5 font-medium text-white">{c.name}</td>
-                  <td className="py-3.5 px-4 font-mono text-xs text-slate-300">
-                    {formatEnumLabel(c.atsProvider)} · {c.atsIdentifier}
-                  </td>
-                  <td className="py-3.5 px-4 text-xs font-medium">
-                    <span
-                      className={
-                        c.scanHealth === 'healthy'
-                          ? 'text-emerald-400'
-                          : c.scanHealth === 'degraded'
-                            ? 'text-amber-400'
-                            : c.scanHealth === 'error'
-                              ? 'text-rose-400'
-                              : 'text-slate-400'
-                      }
-                    >
-                      {formatEnumLabel(c.scanHealth)}
-                    </span>
-                  </td>
-                  <td className="py-3.5 px-4 text-right font-mono text-slate-200 tabular-nums">
-                    {c.activeJobCount.toLocaleString()}
-                  </td>
-                  <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-400 tabular-nums">
-                    {c.lastSuccessfulScanAt ? formatRelativeTime(c.lastSuccessfulScanAt) : 'Pending'}
-                  </td>
-                  <td className="py-3.5 px-5 text-right">
-                    <a
-                      href={c.careerPageUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300"
-                    >
-                      Careers
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  </td>
-                </tr>
-              ))
+              filtered.map((c) => {
+                const live = isLiveAts(c);
+                return (
+                  <tr key={c.id} className="hover:bg-slate-800/30 transition-colors">
+                    <td className="py-3.5 px-5 font-medium text-white">{c.name}</td>
+                    <td className="py-3.5 px-4 font-mono text-xs text-slate-300">
+                      {live
+                        ? `${formatEnumLabel(c.atsProvider)} · ${c.atsIdentifier}`
+                        : c.atsProvider === 'workday'
+                          ? `Workday · ${c.atsIdentifier}`
+                          : 'Official Career Portal'}
+                    </td>
+                    <td className="py-3.5 px-4 text-xs font-medium">
+                      {!live ? (
+                        <span className="text-sky-300">Career Portal</span>
+                      ) : (
+                        <span
+                          className={
+                            c.scanHealth === 'healthy'
+                              ? 'text-emerald-400'
+                              : c.scanHealth === 'degraded'
+                                ? 'text-amber-400'
+                                : c.scanHealth === 'error'
+                                  ? 'text-rose-400'
+                                  : 'text-slate-400'
+                          }
+                        >
+                          {formatEnumLabel(c.scanHealth)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-slate-200 tabular-nums">
+                      {live ? c.activeJobCount.toLocaleString() : '—'}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-400 tabular-nums">
+                      {!live
+                        ? 'Direct Link'
+                        : c.lastSuccessfulScanAt
+                          ? formatRelativeTime(c.lastSuccessfulScanAt)
+                          : 'Pending'}
+                    </td>
+                    <td className="py-3.5 px-5 text-right">
+                      <a
+                        href={c.careerPageUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300"
+                      >
+                        Careers
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>

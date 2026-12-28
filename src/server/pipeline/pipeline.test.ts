@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import zlib from 'node:zlib';
-import { createDatabase } from '../db/database';
+import Database from 'better-sqlite3';
+import { createDatabase, runMigrations } from '../db/database';
+import { MAJOR_COMPANIES_CATALOG } from '../db/companyCatalog';
 import { hashPassword, verifyPassword, signAccessToken, verifyAccessToken, validateSafeExternalUrl } from '../auth/security';
 import { parseGreenhouseJob, parseLeverJob, parseAshbyJob, canonicalizeUrl } from './normalizer';
 import { classifyJobDeterministic } from './classifier';
@@ -488,6 +493,119 @@ test('PDF resume parser extracts text from FlateDecode + ToUnicode PDFs and reje
     'latin1',
   );
   assert.throws(() => extractTextFromPdfBuffer(scannedPdf), /No selectable text/);
+});
+
+test('Company catalog seeds live ATS and portals, PDF migration upgrades legacy schema, and scan completion persists jobs to disk', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'o2w-persist-'));
+  const tmpDbPath = path.join(tmpDir, 'test.db');
+
+  try {
+    // 1. Verify legacy candidate_dossier without PDF columns migrates cleanly
+    const legacy = new Database(tmpDbPath);
+    legacy.exec(`
+      CREATE TABLE candidate_dossier (
+        user_id INTEGER PRIMARY KEY,
+        master_resume_text TEXT NOT NULL DEFAULT ''
+      );
+    `);
+    runMigrations(legacy);
+    const cols = new Set(
+      (legacy.pragma('table_info(candidate_dossier)') as Array<{ name: string }>).map((c) => c.name),
+    );
+    assert.ok(cols.has('master_resume_pdf_name'));
+    assert.ok(cols.has('master_resume_pdf_blob'));
+    legacy.close();
+
+    // 2. Initialize full DB (seeds SEED_COMPANIES + MAJOR_COMPANIES_CATALOG)
+    const db = createDatabase(tmpDbPath);
+    const totalCompanies = (db.prepare(`SELECT COUNT(*) AS c FROM companies`).get() as { c: number }).c;
+    assert.ok(totalCompanies >= MAJOR_COMPANIES_CATALOG.length);
+
+    const paytm = db
+      .prepare(
+        `SELECT c.name, js.ats_provider, js.is_active AS source_active
+         FROM companies c JOIN job_sources js ON js.company_id = c.id
+         WHERE c.slug = 'paytm'`,
+      )
+      .get() as { name: string; ats_provider: string; source_active: number };
+    assert.equal(paytm.ats_provider, 'lever');
+    assert.equal(paytm.source_active, 1);
+
+    const groww = db
+      .prepare(
+        `SELECT c.name, js.ats_provider, js.is_active AS source_active
+         FROM companies c JOIN job_sources js ON js.company_id = c.id
+         WHERE c.slug = 'groww'`,
+      )
+      .get() as { name: string; ats_provider: string; source_active: number };
+    assert.equal(groww.ats_provider, 'greenhouse');
+    assert.equal(groww.source_active, 1);
+
+    const google = db
+      .prepare(
+        `SELECT c.name, js.ats_provider, js.is_active AS source_active
+         FROM companies c JOIN job_sources js ON js.company_id = c.id
+         WHERE c.slug = 'google'`,
+      )
+      .get() as { name: string; ats_provider: string; source_active: number };
+    assert.equal(google.ats_provider, 'custom');
+    assert.equal(google.source_active, 0);
+
+    // 3. Run scan, update job, close db, reopen fresh connection and assert refreshed jobs persisted
+    const stripeSource = db
+      .prepare(`SELECT id FROM job_sources WHERE ats_identifier = 'stripe' LIMIT 1`)
+      .get() as { id: number };
+
+    const scan1 = await runCrawlForSource(db, stripeSource.id, {
+      injectedRawJobs: [
+        {
+          id: 10001,
+          title: 'Backend Engineer',
+          location: { name: 'Remote' },
+          content: '<p>Build Node.js APIs.</p>',
+          absolute_url: 'https://boards.greenhouse.io/stripe/jobs/10001',
+          updated_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+    });
+    assert.equal(scan1.status, 'completed');
+    assert.equal(scan1.persisted, true);
+    assert.equal(scan1.jobsNew, 1);
+
+    const scan2 = await runCrawlForSource(db, stripeSource.id, {
+      injectedRawJobs: [
+        {
+          id: 10001,
+          title: 'Backend Engineer II',
+          location: { name: 'Remote - India' },
+          content: '<p>Build distributed Go and Node.js APIs.</p>',
+          absolute_url: 'https://boards.greenhouse.io/stripe/jobs/10001',
+          updated_at: '2026-12-02T10:00:00Z',
+        },
+      ],
+    });
+    assert.equal(scan2.status, 'completed');
+    assert.equal(scan2.persisted, true);
+    assert.equal(scan2.jobsUpdated, 1);
+    db.close();
+
+    // Open fresh readonly connection directly on disk file
+    const reopened = new Database(tmpDbPath, { readonly: true });
+    const job = reopened
+      .prepare(`SELECT title, location, status FROM jobs WHERE external_job_id = '10001'`)
+      .get() as { title: string; location: string; status: string };
+    assert.equal(job.title, 'Backend Engineer II');
+    assert.equal(job.location, 'Remote - India');
+    assert.equal(job.status, 'updated');
+
+    const persistedCount = reopened
+      .prepare(`SELECT value FROM app_config WHERE key = 'last_persisted_jobs_count'`)
+      .get() as { value: string };
+    assert.equal(persistedCount.value, '1');
+    reopened.close();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 

@@ -285,6 +285,8 @@ export interface CandidateDossier {
   currentLocation: string;
   masterResumeText: string;
   masterResumeUpdatedAt: string | null;
+  masterResumePdfName: string;
+  hasMasterResumePdf: boolean;
   autoApplyEnabled: boolean;
   autoApplyMinScore: number;
   autoTailorResume: boolean;

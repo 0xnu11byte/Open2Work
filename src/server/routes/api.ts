@@ -12,6 +12,7 @@ import {
   verifyAccessToken,
   verifyPassword,
 } from '../auth/security';
+import { minimumYears } from '../pipeline/recovery';
 import { buildSourceUrl } from '../crawler/adapters';
 import {
   isCrawlerBusy,
@@ -783,6 +784,10 @@ export function createApiRouter(db: Database.Database): Router {
         matchScore: match?.score ?? null,
         matchReasons: match?.reasons ?? [],
         isSaved: savedSet.has(id),
+        ...(r.watch_years !== undefined && {
+          watchYears: r.watch_years === null ? null : Number(r.watch_years),
+          minimumYears: minimumYears(String(r.description ?? '')),
+        }),
         isNew: !Number.isNaN(firstSeenMs) && firstSeenMs >= cutoff24h,
         isUpdated: String(r.status) === 'updated',
       };
@@ -1198,7 +1203,7 @@ export function createApiRouter(db: Database.Database): Router {
   router.get('/saved-jobs', requireAuth, (req: AuthedRequest, res) => {
     const rows = db
       .prepare(
-        `SELECT j.*, c.name AS company_name, c.website AS company_website, c.ats_provider
+        `SELECT j.*, c.name AS company_name, c.website AS company_website, c.ats_provider, usj.watch_years
          FROM user_saved_jobs usj
          JOIN jobs j ON j.id = usj.job_id
          JOIN companies c ON c.id = j.company_id
@@ -1208,6 +1213,22 @@ export function createApiRouter(db: Database.Database): Router {
       .all(req.authUser!.id) as Array<Record<string, unknown>>;
 
     res.json({ jobs: hydrateJobRows(rows, req.authUser!.id) });
+  });
+
+  router.patch('/saved-jobs/:jobId/watch', requireAuth, (req: AuthedRequest, res) => {
+    const parsed = z.object({ years: z.number().int().min(0).max(60).nullable() }).safeParse(req.body);
+    const jobId = Number(req.params.jobId);
+    if (!parsed.success || !Number.isSafeInteger(jobId) || jobId <= 0) {
+      res.status(400).json({ error: 'Choose a valid saved job and 0–60 whole years, or turn off alerts.' });
+      return;
+    }
+    const result = db.prepare('UPDATE user_saved_jobs SET watch_years = ? WHERE user_id = ? AND job_id = ?')
+      .run(parsed.data.years, req.authUser!.id, jobId);
+    if (!result.changes) {
+      res.status(404).json({ error: 'Save this job before enabling alerts.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   router.post('/saved-jobs/:jobId', requireAuth, (req: AuthedRequest, res) => {
@@ -1232,7 +1253,7 @@ export function createApiRouter(db: Database.Database): Router {
     const unreadOnly = String(req.query.unreadOnly ?? '') === 'true';
     const rows = db
       .prepare(
-        `SELECT n.*, j.title AS job_title, j.application_url, c.name AS company_name
+        `SELECT n.*, j.title AS job_title, CASE WHEN j.status != 'closed' THEN j.application_url END AS application_url, c.name AS company_name
          FROM notifications n
          LEFT JOIN jobs j ON j.id = n.job_id
          LEFT JOIN companies c ON c.id = j.company_id

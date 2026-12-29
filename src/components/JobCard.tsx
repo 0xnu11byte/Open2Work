@@ -1,3 +1,4 @@
+import { EligibilityPanel } from './EligibilityPanel';
 import { useState } from 'react';
 import { Bookmark, Bot, ExternalLink, Sparkles, X } from 'lucide-react';
 import { api, formatEnumLabel, formatLocalTime, formatRelativeTime } from '../lib/api';
@@ -134,6 +135,7 @@ export function JobCard({ job, onToggleSave, onInspect, onAgentApply }: JobCardP
           </div>
         </div>
       </div>
+      <EligibilityPanel checks={job.eligibility} />
     </article>
   );
 }
@@ -212,6 +214,7 @@ export function JobDetailDrawer({ job, onClose, onToggleSave, onUpdatedJob, onAg
           </div>
         </div>
 
+        <EligibilityPanel checks={job.eligibility} expanded />
         {job.matchReasons.length > 0 && (
           <div className="mt-5 border-b border-slate-800 pb-5">
             <h3 className="text-xs font-semibold text-slate-300">

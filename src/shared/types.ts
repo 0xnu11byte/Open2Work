@@ -104,7 +104,15 @@ export interface NormalizedJob {
   status: JobStatus;
 }
 
+export interface EligibilityCheck {
+  label: 'Residence' | 'Graduation' | 'Experience' | 'Sponsorship';
+  status: 'aligned' | 'conflict' | 'review';
+  reason: string;
+  evidence?: string;
+}
+
 export interface JobRecord {
+  eligibility?: EligibilityCheck[];
   id: number;
   sourceId: number;
   companyId: number;

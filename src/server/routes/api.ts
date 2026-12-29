@@ -12,6 +12,7 @@ import {
   verifyAccessToken,
   verifyPassword,
 } from '../auth/security';
+import { checkEligibility, type EligibilityProfile } from '../pipeline/eligibility';
 import { minimumYears } from '../pipeline/recovery';
 import { buildSourceUrl } from '../crawler/adapters';
 import {
@@ -708,6 +709,10 @@ export function createApiRouter(db: Database.Database): Router {
       .prepare(`SELECT job_id, skill FROM job_skills WHERE job_id IN (${placeholders})`)
       .all(...jobIds) as Array<{ job_id: number; skill: string }>;
 
+    const profile = userId ? db.prepare(
+      `SELECT address_country, degree_year, years_of_experience, requires_sponsorship
+       FROM candidate_dossier WHERE user_id = ?`,
+    ).get(userId) as EligibilityProfile | undefined : undefined;
     const savedSet = new Set<number>();
     const matchMap = new Map<number, { score: number; reasons: string[] }>();
 
@@ -783,6 +788,7 @@ export function createApiRouter(db: Database.Database): Router {
         skills: skillsByJob.get(id) ?? [],
         matchScore: match?.score ?? null,
         matchReasons: match?.reasons ?? [],
+        eligibility: userId ? checkEligibility(String(r.description ?? ''), String(r.location ?? ''), profile) : undefined,
         isSaved: savedSet.has(id),
         ...(r.watch_years !== undefined && {
           watchYears: r.watch_years === null ? null : Number(r.watch_years),

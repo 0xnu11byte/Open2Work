@@ -55,7 +55,13 @@ test('saved role watches are private, opt-in and recover only on a crossing or r
   assert.equal(await watch(-1), 400);
   assert.equal(await watch(1.5), 400);
   assert.equal(await watch(1), 200);
+  db.prepare('INSERT INTO candidate_dossier(user_id, years_of_experience) VALUES (?, ?)').run(a.id, 'Fresher');
+  const publicJob = await (await fetch(base + '/jobs/' + id)).json();
+  assert.equal(publicJob.job.eligibility, undefined);
+  const otherJob = await (await fetch(base + '/jobs/' + id, { headers: { authorization: b.authorization } })).json();
+  assert.equal(otherJob.job.eligibility.find((item: { label: string }) => item.label === 'Experience').status, 'review');
   const list = await (await fetch(base + '/saved-jobs', { headers })).json();
+  assert.equal(list.jobs[0].eligibility.find((item: { label: string }) => item.label === 'Experience').status, 'conflict');
   assert.equal(list.jobs[0].watchYears, 1);
   assert.equal(list.jobs[0].minimumYears, 4);
   db.prepare('INSERT INTO user_saved_jobs(user_id,job_id,watch_years) VALUES (?,?,0)').run(b.id, id);

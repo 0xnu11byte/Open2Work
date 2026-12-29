@@ -20,6 +20,12 @@ Open2Work.ai solves this end-to-end:
 
 ---
 
+## Recovery alerts for saved jobs
+
+Save a job, open **Saved Jobs**, enter your years of experience and select **Watch job**. Enable in-app notifications for new and updated jobs. A watch sends one recovery notification per changed job version if the same posting reappears after closure or its stated experience minimum drops from above your threshold to your threshold or lower. Select **Stop watching** or remove the bookmark to stop.
+
+This first version compares consecutive scans using explicit English experience requirements. It skips unclear minimums and does not assess overall eligibility. Watches are off by default. The database migration adds a nullable `watch_years` column to existing bookmarks.
+
 ## Screenshots
 
 ### Landing & Opportunity Signal Radar

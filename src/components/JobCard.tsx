@@ -11,11 +11,11 @@ interface JobCardProps {
 }
 
 export function JobCard({ job, onToggleSave, onInspect, onAgentApply }: JobCardProps) {
-  const statusText = job.isUpdated ? 'Updated' : job.isNew ? 'New' : null;
+  const statusText = job.status === 'closed' ? 'Closed' : job.isUpdated ? 'Updated' : job.isNew ? 'New' : null;
 
   return (
     <article className="rounded-xl border border-slate-800/90 bg-[#0e1720] p-5 transition-colors hover:border-slate-700">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-col items-start justify-between gap-4 lg:flex-row">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <button
@@ -81,7 +81,7 @@ export function JobCard({ job, onToggleSave, onInspect, onAgentApply }: JobCardP
           )}
         </div>
 
-        <div className="flex flex-col items-end gap-3 shrink-0">
+        <div className="flex flex-col lg:items-end gap-3">
           {job.matchScore !== null && (
             <div className="text-right">
               <span
@@ -99,7 +99,7 @@ export function JobCard({ job, onToggleSave, onInspect, onAgentApply }: JobCardP
             </div>
           )}
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => onToggleSave(job)}
@@ -112,7 +112,7 @@ export function JobCard({ job, onToggleSave, onInspect, onAgentApply }: JobCardP
             >
               <Bookmark className="h-4 w-4" fill={job.isSaved ? 'currentColor' : 'none'} />
             </button>
-            {onAgentApply && (
+            {job.status !== 'closed' && onAgentApply && (
               <button
                 type="button"
                 onClick={() => onAgentApply(job)}
@@ -122,7 +122,7 @@ export function JobCard({ job, onToggleSave, onInspect, onAgentApply }: JobCardP
                 Agent Apply
               </button>
             )}
-            <a
+            {job.status !== 'closed' && <a
               href={job.applicationUrl}
               target="_blank"
               rel="noopener noreferrer"
@@ -130,7 +130,7 @@ export function JobCard({ job, onToggleSave, onInspect, onAgentApply }: JobCardP
             >
               Apply Direct
               <ExternalLink className="h-3.5 w-3.5" />
-            </a>
+            </a>}
           </div>
         </div>
       </div>
@@ -256,7 +256,7 @@ export function JobDetailDrawer({ job, onClose, onToggleSave, onUpdatedJob, onAg
             {job.isSaved ? 'Saved' : 'Save Job'}
           </button>
           <div className="flex flex-wrap items-center gap-2.5">
-            {onAgentApply && (
+            {job.status !== 'closed' && onAgentApply && (
               <button
                 type="button"
                 onClick={() => onAgentApply(job)}
@@ -266,7 +266,7 @@ export function JobDetailDrawer({ job, onClose, onToggleSave, onUpdatedJob, onAg
                 Tailor & Agent Apply
               </button>
             )}
-            <a
+            {job.status !== 'closed' && <a
               href={job.applicationUrl}
               target="_blank"
               rel="noopener noreferrer"
@@ -274,7 +274,7 @@ export function JobDetailDrawer({ job, onClose, onToggleSave, onUpdatedJob, onAg
             >
               Apply on Official Career Page
               <ExternalLink className="h-4 w-4" />
-            </a>
+            </a>}
           </div>
         </div>
       </div>

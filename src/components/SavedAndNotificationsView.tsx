@@ -11,6 +11,54 @@ import type {
 } from '../shared/types';
 import { JobCard } from './JobCard';
 
+function RecoveryWatch({ job }: { job: JobRecord }) {
+  const [active, setActive] = useState(job.watchYears ?? null);
+  const [years, setYears] = useState(String(job.watchYears ?? 0));
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  async function update(value: number | null) {
+    setPending(true);
+    setError('');
+    try {
+      await api.watchSavedJob(job.id, value);
+      setActive(value);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save alert. Try again.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form className="flex flex-wrap items-center gap-3 border-t border-slate-800 px-4 py-3 text-xs"
+      onSubmit={e => { e.preventDefault(); void update(Number(years)); }}>
+      <div className="flex-1 min-w-44" aria-live="polite">
+        <span className={active === null ? 'text-slate-300' : 'text-emerald-300'}>
+          <Bell className="mr-1.5 inline h-3.5 w-3.5" />
+          {active === null ? 'Recovery alerts off' : `Watching reopenings and drops to ${active} years or less`}
+        </span>
+        <p className="mt-1 text-slate-400">
+          {job.minimumYears == null ? 'No clear experience minimum detected' : `Detected minimum · ${job.minimumYears} years`}
+        </p>
+        {error && <p role="alert" className="mt-1 text-rose-300">{error}</p>}
+      </div>
+      <label className="text-slate-300">My years of experience
+        <input type="number" required min={0} max={60} step={1} value={years}
+          onChange={e => setYears(e.target.value)} disabled={pending}
+          className="ml-2 w-16 rounded-md border border-slate-700 bg-slate-950 p-2 text-white" />
+      </label>
+      {(active === null || String(active) !== years) && (
+        <button disabled={pending} className="rounded-lg bg-emerald-400 px-3 py-2 font-semibold text-slate-950 disabled:opacity-50">
+          {active === null ? 'Watch job' : 'Save change'}
+        </button>
+      )}
+      {active !== null && <button type="button" disabled={pending} onClick={() => void update(null)}
+        className="rounded-lg border border-slate-700 px-3 py-2 text-slate-300">Stop watching</button>}
+    </form>
+  );
+}
+
 export function SavedJobsView({
   onInspectJob,
   onToggleSave,
@@ -38,7 +86,8 @@ export function SavedJobsView({
       <div>
         <h1 className="font-display text-2xl font-bold tracking-tight text-white">Saved Jobs</h1>
         <p className="mt-1 text-sm text-slate-400">
-          Shortlisted opportunities you bookmarked for application follow-up.
+          Watch a saved role to get an in-app alert if it reopens or the minimum experience drops into your range.
+          Enable in-app notifications for new and updated jobs in preferences. Other requirements may still apply.
         </p>
       </div>
 
@@ -54,13 +103,15 @@ export function SavedJobsView({
       ) : (
         <div className="space-y-3">
           {jobs.map((job) => (
-            <JobCard
-              key={job.id}
-              job={job}
-              onInspect={onInspectJob}
-              onToggleSave={onToggleSave}
-              onAgentApply={onAgentApply}
-            />
+            <div key={job.id} className="rounded-xl border border-slate-800 bg-[#0e1720]">
+              <JobCard
+                job={job}
+                onInspect={onInspectJob}
+                onToggleSave={onToggleSave}
+                onAgentApply={onAgentApply}
+              />
+              <RecoveryWatch job={job} />
+            </div>
           ))}
         </div>
       )}

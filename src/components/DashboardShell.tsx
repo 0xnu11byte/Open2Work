@@ -127,7 +127,7 @@ export function DashboardShell({
         });
 
         // Browser Push notification when permitted
-        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        if (eventType !== 'opportunity_recovery' && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
           try {
             new Notification('Open2Work.ai', { body: title });
           } catch {

@@ -135,6 +135,8 @@ export interface JobRecord {
   matchScore: number | null;
   matchReasons: string[];
   isSaved: boolean;
+  watchYears?: number | null;
+  minimumYears?: number | null;
   isNew: boolean;
   isUpdated: boolean;
 }
@@ -148,6 +150,7 @@ export interface NotificationItem {
     | 'new_match'
     | 'job_updated'
     | 'job_closed'
+    | 'opportunity_recovery'
     | 'high_match'
     | 'agent_action_required'
     | 'agent_ready'

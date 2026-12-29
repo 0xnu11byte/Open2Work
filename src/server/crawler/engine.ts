@@ -8,6 +8,7 @@ import {
 } from '../pipeline/deduplicator';
 import { computeSubscriptionMatch } from '../pipeline/matcher';
 import { canonicalizeUrl, normalizeLocation, normalizeTitle } from '../pipeline/normalizer';
+import { notifyRecovery } from '../pipeline/recovery';
 import { dispatchJobNotification } from '../pipeline/notifications';
 import { triggerAutoApplyIfEligible } from '../agent/applicationAgent';
 import { checkpointDatabase } from '../db/database';
@@ -616,7 +617,12 @@ export async function runCrawlForSource(
            updated_at = excluded.updated_at`,
       );
 
+      const previousById = new Map(existingSnapshots.map(row => [row.id, row]));
       for (const item of changedJobs) {
+        const prior = previousById.get(item.jobId);
+        if (item.eventType === 'job_updated' && prior?.sourceId === sourceId) {
+          await notifyRecovery(db, prior, item);
+        }
         for (const sub of activeSubs) {
           if (item.eventType === 'job_updated' && sub.notifyScope === 'new_only') {
             continue;

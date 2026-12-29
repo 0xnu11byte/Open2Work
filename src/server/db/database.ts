@@ -770,6 +770,11 @@ export function runMigrations(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_custom_answers_user ON candidate_custom_answers(user_id);
   `);
 
+  const savedColumns = db.pragma('table_info(user_saved_jobs)') as Array<{ name: string }>;
+  if (!savedColumns.some(column => column.name === 'watch_years')) {
+    db.exec('ALTER TABLE user_saved_jobs ADD COLUMN watch_years INTEGER CHECK (watch_years BETWEEN 0 AND 60)');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_recovery_watch ON user_saved_jobs(job_id) WHERE watch_years IS NOT NULL');
   ensureDossierPdfColumns(db);
 }
 

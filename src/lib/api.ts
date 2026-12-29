@@ -208,6 +208,8 @@ export const api = {
     }),
   deleteSubscription: (id: number) => request<{ ok: boolean }>(`/subscriptions/${id}`, { method: 'DELETE' }),
 
+  watchSavedJob: (jobId: number, years: number | null) =>
+    request<{ ok: boolean }>(`/saved-jobs/${jobId}/watch`, { method: 'PATCH', body: JSON.stringify({ years }) }),
   getSavedJobs: () => request<{ jobs: JobRecord[] }>('/saved-jobs'),
   saveJob: (jobId: number) => request<{ ok: boolean }>(`/saved-jobs/${jobId}`, { method: 'POST' }),
   unsaveJob: (jobId: number) => request<{ ok: boolean }>(`/saved-jobs/${jobId}`, { method: 'DELETE' }),

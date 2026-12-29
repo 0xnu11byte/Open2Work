@@ -114,7 +114,7 @@ class GreenhouseAdapter implements JobSourceAdapter {
     const endpoint = this.getCompanyMetadata(config).endpoint;
     const { data } = await fetchJsonWithRetry(endpoint, ALLOWED_ATS_HOSTS.greenhouse);
     const payload = data as { jobs?: Record<string, unknown>[] };
-    return Array.isArray(payload.jobs) ? payload.jobs.slice(0, 120) : [];
+    return Array.isArray(payload.jobs) ? payload.jobs : [];
   }
 
   parseJob(raw: Record<string, unknown>, ctx: CompanyContext, nowIso: string): NormalizedJob {
@@ -155,7 +155,7 @@ class LeverAdapter implements JobSourceAdapter {
   async fetchJobs(config: SourceConfig): Promise<Record<string, unknown>[]> {
     const endpoint = this.getCompanyMetadata(config).endpoint;
     const { data } = await fetchJsonWithRetry(endpoint, ALLOWED_ATS_HOSTS.lever);
-    return Array.isArray(data) ? (data as Record<string, unknown>[]).slice(0, 120) : [];
+    return Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
   }
 
   parseJob(raw: Record<string, unknown>, ctx: CompanyContext, nowIso: string): NormalizedJob {
@@ -197,7 +197,7 @@ class AshbyAdapter implements JobSourceAdapter {
     const endpoint = this.getCompanyMetadata(config).endpoint;
     const { data } = await fetchJsonWithRetry(endpoint, ALLOWED_ATS_HOSTS.ashby);
     const payload = data as { jobs?: Record<string, unknown>[] };
-    return Array.isArray(payload.jobs) ? payload.jobs.slice(0, 120) : [];
+    return Array.isArray(payload.jobs) ? payload.jobs : [];
   }
 
   parseJob(raw: Record<string, unknown>, ctx: CompanyContext, nowIso: string): NormalizedJob {
@@ -240,7 +240,7 @@ class WorkdayAdapter implements JobSourceAdapter {
     const { data } = await fetchJsonWithRetry(endpoint, ALLOWED_ATS_HOSTS.workday);
     const payload = data as { jobPostings?: Record<string, unknown>[]; jobs?: Record<string, unknown>[] };
     const list = payload.jobPostings ?? payload.jobs ?? [];
-    return Array.isArray(list) ? list.slice(0, 120) : [];
+    return Array.isArray(list) ? list : [];
   }
 
   parseJob(raw: Record<string, unknown>, ctx: CompanyContext, nowIso: string): NormalizedJob {
@@ -279,9 +279,9 @@ class CustomJsonAdapter implements JobSourceAdapter {
 
   async fetchJobs(config: SourceConfig): Promise<Record<string, unknown>[]> {
     const { data } = await fetchJsonWithRetry(config.sourceUrl, []);
-    if (Array.isArray(data)) return (data as Record<string, unknown>[]).slice(0, 120);
+    if (Array.isArray(data)) return data as Record<string, unknown>[];
     const payload = data as { jobs?: Record<string, unknown>[] };
-    return Array.isArray(payload.jobs) ? payload.jobs.slice(0, 120) : [];
+    return Array.isArray(payload.jobs) ? payload.jobs : [];
   }
 
   parseJob(raw: Record<string, unknown>, ctx: CompanyContext, nowIso: string): NormalizedJob {

@@ -16,6 +16,8 @@ import { getJobSourceAdapter, type SourceConfig } from './adapters';
 
 const activeCrawlSources = new Set<number>();
 let schedulerTimer: NodeJS.Timeout | null = null;
+let startupTimer: NodeJS.Timeout | null = null;
+let scheduledBatchRunning = false;
 
 export function isCrawlerBusy(): boolean {
   return activeCrawlSources.size > 0;
@@ -869,53 +871,42 @@ export async function runCrawlBatch(
 }
 
 export function stopBackgroundScheduler(): void {
-  if (schedulerTimer) {
-    clearInterval(schedulerTimer);
-    schedulerTimer = null;
-  }
+  if (startupTimer) clearTimeout(startupTimer);
+  if (schedulerTimer) clearInterval(schedulerTimer);
+  startupTimer = null;
+  schedulerTimer = null;
 }
 
 export function startBackgroundScheduler(db: Database.Database): void {
   if (schedulerTimer) return;
-  const intervalMinutes = Math.max(5, Number(process.env.CRAWL_INTERVAL_MINUTES || 15));
+  const minutes = Number(process.env.CRAWL_INTERVAL_MINUTES || 15);
+  const intervalMs = Number.isFinite(minutes) && minutes <= 2147483647 / 60000
+    ? Math.max(5, minutes) * 60000
+    : 15 * 60000;
 
-  // Initial warm discovery if DB has zero jobs yet (non-blocking, first 4 active sources)
-  const existingCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM jobs`).get() as { cnt: number }).cnt;
-  if (existingCount === 0) {
-    const initialSources = db
-      .prepare(`SELECT id FROM job_sources WHERE is_active = 1 ORDER BY id ASC LIMIT 4`)
-      .all() as Array<{ id: number }>;
-    if (initialSources.length > 0) {
-      setTimeout(() => {
-        runCrawlBatch(
-          db,
-          initialSources.map((s) => s.id),
-          2,
-        ).catch(() => {});
-      }, 1500);
-    }
-  }
-
-  schedulerTimer = setInterval(() => {
-    const dueSources = db
-      .prepare(
+  async function scanDueSources() {
+    if (scheduledBatchRunning) return;
+    scheduledBatchRunning = true;
+    try {
+      const due = db.prepare(
         `SELECT js.id
          FROM job_sources js
          JOIN companies c ON c.id = js.company_id
          WHERE js.is_active = 1 AND c.is_active = 1
            AND (js.last_successful_scan_at IS NULL
                 OR (julianday('now') - julianday(js.last_successful_scan_at)) * 1440 >= c.monitoring_frequency_minutes)
-         ORDER BY js.last_successful_scan_at ASC NULLS FIRST
-         LIMIT 4`,
-      )
-      .all() as Array<{ id: number }>;
+         ORDER BY js.last_successful_scan_at ASC NULLS FIRST, js.id ASC`,
+      ).all() as Array<{ id: number }>;
 
-    if (dueSources.length > 0) {
-      runCrawlBatch(
-        db,
-        dueSources.map((s) => s.id),
-        2,
-      ).catch(() => {});
+      // Limit parallel requests, not the number of sources served per cycle.
+      if (due.length) await runCrawlBatch(db, due.map(source => source.id), 2);
+    } catch (error) {
+      console.error('Scheduled ATS crawl failed', error);
+    } finally {
+      scheduledBatchRunning = false;
     }
-  }, intervalMinutes * 60 * 1000);
+  }
+
+  startupTimer = setTimeout(scanDueSources, 1500);
+  schedulerTimer = setInterval(scanDueSources, intervalMs);
 }

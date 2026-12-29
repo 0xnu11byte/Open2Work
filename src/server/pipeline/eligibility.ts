@@ -1,5 +1,5 @@
 import type { EligibilityCheck } from '../../shared/types';
-import { experienceRequirement } from './recovery';
+import { experienceRequirement } from './experience';
 
 export interface EligibilityProfile {
   address_country: string;
@@ -69,4 +69,8 @@ export function checkEligibility(description: string, location: string, profile?
   add('Sponsorship', sponsor[0], denied && needs != null ? needs === 0 : undefined,
     denied ? 'The posting rules out sponsorship. Confirm your needs for this country.' : undefined);
   return checks;
+}
+
+export function hasEligibilityConflict(job: { description: string; location: string }, profile?: EligibilityProfile) {
+  return !!profile && checkEligibility(job.description, job.location, profile).some(check => check.status === 'conflict');
 }

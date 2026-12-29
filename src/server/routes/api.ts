@@ -12,7 +12,8 @@ import {
   verifyAccessToken,
   verifyPassword,
 } from '../auth/security';
-import { checkEligibility, type EligibilityProfile } from '../pipeline/eligibility';
+import { profileReader, refreshUserMatches, upgradeEligibilityMatches } from '../pipeline/subscriptions';
+import { checkEligibility } from '../pipeline/eligibility';
 import { minimumYears } from '../pipeline/recovery';
 import { buildSourceUrl } from '../crawler/adapters';
 import {
@@ -167,6 +168,7 @@ const companySchema = z.object({
 });
 
 export function createApiRouter(db: Database.Database): Router {
+  upgradeEligibilityMatches(db);
   const router = Router();
   const authRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
   const crawlRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 15 });
@@ -709,10 +711,7 @@ export function createApiRouter(db: Database.Database): Router {
       .prepare(`SELECT job_id, skill FROM job_skills WHERE job_id IN (${placeholders})`)
       .all(...jobIds) as Array<{ job_id: number; skill: string }>;
 
-    const profile = userId ? db.prepare(
-      `SELECT address_country, degree_year, years_of_experience, requires_sponsorship
-       FROM candidate_dossier WHERE user_id = ?`,
-    ).get(userId) as EligibilityProfile | undefined : undefined;
+    const profile = userId ? profileReader(db)(userId) : undefined;
     const savedSet = new Set<number>();
     const matchMap = new Map<number, { score: number; reasons: string[] }>();
 
@@ -1186,9 +1185,7 @@ export function createApiRouter(db: Database.Database): Router {
       res.status(404).json({ error: 'Subscription not found.' });
       return;
     }
-    if (isActive) {
-      await recomputeMatchesForSubscription(db, id);
-    }
+    recomputeMatchesForSubscription(db, id);
     const updated = hydrateSubscriptions(req.authUser!.id).find((s) => s.id === id);
     res.json({ subscription: updated });
   }));
@@ -1930,6 +1927,7 @@ export function createApiRouter(db: Database.Database): Router {
 
     const userId = req.authUser!.id;
     const d = parsed.data;
+    const before = profileReader(db)(userId);
     const nowIso = new Date().toISOString();
 
     if (d.fullName && d.fullName.length > 0) {
@@ -2042,6 +2040,12 @@ export function createApiRouter(db: Database.Database): Router {
       d.dailyApplicationCap,
       nowIso,
     );
+
+    if (before?.address_country !== d.addressCountry || before?.degree_year !== d.degreeYear ||
+        before?.years_of_experience !== d.yearsOfExperience ||
+        before?.requires_sponsorship !== (d.requiresSponsorship === null ? null : Number(d.requiresSponsorship))) {
+      refreshUserMatches(db, userId);
+    }
 
     res.json({
       dossier: getCandidateDossier(db, userId),

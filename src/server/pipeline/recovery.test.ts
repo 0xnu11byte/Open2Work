@@ -70,6 +70,10 @@ test('saved role watches are private, opt-in and recover only on a crossing or r
   await scan('2+ years of experience');
   assert.equal(alerts().length, 0);
   await scan('1+ year of experience');
+  assert.equal(alerts().length, 0, 'watch threshold cannot override the Vault experience conflict');
+  db.prepare("UPDATE candidate_dossier SET years_of_experience = '1' WHERE user_id = ?").run(a.id);
+  await scan('2+ years of experience');
+  await scan('1+ year of experience');
   await scan('1+ year of experience');
   assert.deepEqual(alerts().map(row => row.user_id), [a.id]);
   assert.match(alerts()[0].message, /from 2 to 1/);

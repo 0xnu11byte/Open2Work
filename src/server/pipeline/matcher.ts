@@ -1,3 +1,4 @@
+import { hasEligibilityConflict, type EligibilityProfile } from './eligibility';
 import type { EmploymentType, ExperienceLevel, Subscription, WorkplaceType } from '../../shared/types';
 import { normalizeTitle } from './normalizer';
 
@@ -47,7 +48,7 @@ function tokenJaccard(a: string, b: string): number {
   return overlap / Math.min(setA.size, setB.size);
 }
 
-export function computeSubscriptionMatch(job: MatchableJob, sub: Subscription): MatchEvaluation {
+export function computeSubscriptionMatch(job: MatchableJob, sub: Subscription, profile?: EligibilityProfile): MatchEvaluation {
   const titleLower = job.title.toLowerCase();
   const companyLower = job.companyName.toLowerCase();
   const fullText = `${job.title} ${job.department} ${job.description.slice(0, 3000)} ${job.requirements} ${job.skills.join(' ')} ${job.categories.join(' ')}`.toLowerCase();
@@ -183,6 +184,10 @@ export function computeSubscriptionMatch(job: MatchableJob, sub: Subscription): 
   const hasCoreRelevance = bestTitleScore >= 18 || Boolean(categoryMatched) || reasons.some((r) => r.startsWith('Keywords:'));
   const matched = hasCoreRelevance && finalScore >= sub.minMatchScore;
 
+  // Unknown or ambiguous evidence stays reviewable. Only explicit conflicts veto a match.
+  if (matched && hasEligibilityConflict(job, profile)) {
+    return { matched: false, score: 0, reasons: [], excludedBy: 'Eligibility conflict' };
+  }
   return {
     matched,
     score: finalScore,

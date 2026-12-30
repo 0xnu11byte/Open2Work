@@ -1,11 +1,13 @@
 import type Database from 'better-sqlite3';
-import type { AtsProvider, NormalizedJob, Subscription } from '../../shared/types';
+import type { AtsProvider, NormalizedJob } from '../../shared/types';
 import { classifyJobDeterministic } from '../pipeline/classifier';
 import {
   evaluateDeduplication,
   evaluateMissingJobsForClosure,
   type ExistingJobSnapshot,
 } from '../pipeline/deduplicator';
+import { hydrateSubscriptionRow, profileReader, type RawSubscriptionRow } from '../pipeline/subscriptions';
+export { recomputeMatchesForSubscription } from '../pipeline/subscriptions';
 import { computeSubscriptionMatch } from '../pipeline/matcher';
 import { canonicalizeUrl, normalizeLocation, normalizeTitle } from '../pipeline/normalizer';
 import { notifyRecovery } from '../pipeline/recovery';
@@ -22,175 +24,6 @@ let scheduledBatchRunning = false;
 
 export function isCrawlerBusy(): boolean {
   return activeCrawlSources.size > 0;
-}
-
-interface RawSubscriptionRow {
-  id: number;
-  user_id: number;
-  user_email: string;
-  role_title: string;
-  alt_title_keywords_json: string;
-  include_keywords_json: string;
-  exclude_keywords_json: string;
-  preferred_locations_json: string;
-  workplace_preference: Subscription['workplacePreference'];
-  experience_level: Subscription['experienceLevel'];
-  preferred_companies_json: string;
-  excluded_companies_json: string;
-  employment_type: Subscription['employmentType'];
-  min_match_score: number;
-  notify_in_app: number;
-  notify_email: number;
-  notify_browser_push: number;
-  notify_frequency: Subscription['notifyFrequency'];
-  notify_scope: Subscription['notifyScope'];
-  is_active: number;
-  repeat_notifications: number | null;
-  created_at: string;
-  updated_at: string;
-}
-
-function safeParseArray(json: string | null | undefined): string[] {
-  try {
-    const parsed = JSON.parse(json || '[]');
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
-
-function hydrateSubscriptionRow(row: RawSubscriptionRow): Subscription & {
-  userEmail: string;
-  repeatNotifications: boolean;
-} {
-  return {
-    id: row.id,
-    userId: row.user_id,
-    userEmail: row.user_email,
-    roleTitle: row.role_title,
-    altTitleKeywords: safeParseArray(row.alt_title_keywords_json),
-    includeKeywords: safeParseArray(row.include_keywords_json),
-    excludeKeywords: safeParseArray(row.exclude_keywords_json),
-    preferredLocations: safeParseArray(row.preferred_locations_json),
-    workplacePreference: row.workplace_preference,
-    experienceLevel: row.experience_level,
-    preferredCompanies: safeParseArray(row.preferred_companies_json),
-    excludedCompanies: safeParseArray(row.excluded_companies_json),
-    employmentType: row.employment_type,
-    minMatchScore: row.min_match_score,
-    notifyChannels: {
-      inApp: Boolean(row.notify_in_app),
-      email: Boolean(row.notify_email),
-      browserPush: Boolean(row.notify_browser_push),
-    },
-    notifyFrequency: row.notify_frequency,
-    notifyScope: row.notify_scope,
-    isActive: Boolean(row.is_active),
-    repeatNotifications: Boolean(row.repeat_notifications),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
-}
-
-export async function recomputeMatchesForSubscription(
-  db: Database.Database,
-  subscriptionId: number,
-): Promise<{ matchedCount: number }> {
-  const row = db
-    .prepare(
-      `SELECT s.*, u.email AS user_email, np.repeat_notifications
-       FROM subscriptions s
-       JOIN users u ON u.id = s.user_id
-       LEFT JOIN notification_preferences np ON np.user_id = s.user_id
-       WHERE s.id = ?`,
-    )
-    .get(subscriptionId) as RawSubscriptionRow | undefined;
-
-  if (!row || !row.is_active) {
-    return { matchedCount: 0 };
-  }
-
-  const sub = hydrateSubscriptionRow(row);
-  const activeJobs = db
-    .prepare(
-      `SELECT j.id, j.title, j.location, j.department, j.description, j.requirements,
-              j.workplace_type, j.employment_type, j.experience_level, c.name AS company_name,
-              (SELECT MAX(id) FROM job_versions jv WHERE jv.job_id = j.id) AS latest_version_id
-       FROM jobs j
-       JOIN companies c ON c.id = j.company_id
-       WHERE j.status != 'closed'
-       ORDER BY j.first_seen_at DESC
-       LIMIT 400`,
-    )
-    .all() as Array<{
-    id: number;
-    title: string;
-    location: string;
-    department: string;
-    description: string;
-    requirements: string;
-    workplace_type: NormalizedJob['workplaceType'];
-    employment_type: NormalizedJob['employmentType'];
-    experience_level: NormalizedJob['experienceLevel'];
-    company_name: string;
-    latest_version_id: number | null;
-  }>;
-
-  const getCats = db.prepare(
-    `SELECT jc.name FROM job_category_mappings jcm JOIN job_categories jc ON jc.id = jcm.category_id WHERE jcm.job_id = ?`,
-  );
-  const getSkills = db.prepare(`SELECT skill FROM job_skills WHERE job_id = ?`);
-
-  db.prepare(`DELETE FROM user_job_matches WHERE subscription_id = ?`).run(subscriptionId);
-
-  const upsertMatch = db.prepare(
-    `INSERT INTO user_job_matches (user_id, subscription_id, job_id, job_version_id, match_score, match_reasons_json, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(user_id, subscription_id, job_id) DO UPDATE SET
-       job_version_id = excluded.job_version_id,
-       match_score = excluded.match_score,
-       match_reasons_json = excluded.match_reasons_json,
-       updated_at = excluded.updated_at`,
-  );
-
-  const nowIso = new Date().toISOString();
-  let matchedCount = 0;
-
-  for (const job of activeJobs) {
-    const categories = (getCats.all(job.id) as Array<{ name: string }>).map((r) => r.name);
-    const skills = (getSkills.all(job.id) as Array<{ skill: string }>).map((r) => r.skill);
-    const evaluation = computeSubscriptionMatch(
-      {
-        title: job.title,
-        companyName: job.company_name,
-        location: job.location,
-        department: job.department,
-        description: job.description,
-        requirements: job.requirements,
-        workplaceType: job.workplace_type,
-        employmentType: job.employment_type,
-        experienceLevel: job.experience_level,
-        categories,
-        skills,
-      },
-      sub,
-    );
-
-    if (evaluation.matched) {
-      matchedCount += 1;
-      upsertMatch.run(
-        sub.userId,
-        sub.id,
-        job.id,
-        job.latest_version_id,
-        evaluation.score,
-        JSON.stringify(evaluation.reasons),
-        nowIso,
-      );
-    }
-  }
-
-  return { matchedCount };
 }
 
 export async function runCrawlForSource(
@@ -617,6 +450,8 @@ export async function runCrawlForSource(
            updated_at = excluded.updated_at`,
       );
 
+      const readProfile = profileReader(db);
+      const removeMatch = db.prepare('DELETE FROM user_job_matches WHERE subscription_id = ? AND job_id = ?');
       const previousById = new Map(existingSnapshots.map(row => [row.id, row]));
       for (const item of changedJobs) {
         const prior = previousById.get(item.jobId);
@@ -624,9 +459,6 @@ export async function runCrawlForSource(
           await notifyRecovery(db, prior, item);
         }
         for (const sub of activeSubs) {
-          if (item.eventType === 'job_updated' && sub.notifyScope === 'new_only') {
-            continue;
-          }
           const evaluation = computeSubscriptionMatch(
             {
               title: item.job.title,
@@ -642,60 +474,64 @@ export async function runCrawlForSource(
               skills: item.skills,
             },
             sub,
+            readProfile(sub.userId),
+          );
+          if (!evaluation.matched) {
+            if (item.eventType === 'job_updated') removeMatch.run(sub.id, item.jobId);
+            continue;
+          }
+
+          upsertMatch.run(
+            sub.userId,
+            sub.id,
+            item.jobId,
+            item.jobVersionId,
+            evaluation.score,
+            JSON.stringify(evaluation.reasons),
+            nowIso,
           );
 
-          if (evaluation.matched) {
-            upsertMatch.run(
-              sub.userId,
-              sub.id,
-              item.jobId,
-              item.jobVersionId,
-              evaluation.score,
-              JSON.stringify(evaluation.reasons),
-              nowIso,
-            );
+          if (item.eventType === 'job_updated' && sub.notifyScope === 'new_only') continue;
+          const eventType =
+            item.eventType === 'job_updated'
+              ? 'job_updated'
+              : evaluation.score >= 85
+                ? 'high_match'
+                : 'new_match';
 
-            const eventType =
-              item.eventType === 'job_updated'
-                ? 'job_updated'
-                : evaluation.score >= 85
-                  ? 'high_match'
-                  : 'new_match';
+          const notifTitle =
+            eventType === 'job_updated'
+              ? `Updated role: ${item.job.title} at ${item.job.companyName}`
+              : eventType === 'high_match'
+                ? `High match (${evaluation.score}%): ${item.job.title} at ${item.job.companyName}`
+                : `New match: ${item.job.title} at ${item.job.companyName}`;
 
-            const notifTitle =
-              eventType === 'job_updated'
-                ? `Updated role: ${item.job.title} at ${item.job.companyName}`
-                : eventType === 'high_match'
-                  ? `High match (${evaluation.score}%): ${item.job.title} at ${item.job.companyName}`
-                  : `New match: ${item.job.title} at ${item.job.companyName}`;
+          const notifMsg = `${item.job.location} · Matched subscription "${sub.roleTitle}" (${evaluation.score}% match). ${
+            item.changes?.length ? `Changed fields: ${item.changes.join(', ')}.` : 'Discovered directly from official ATS.'
+          }`;
 
-            const notifMsg = `${item.job.location} · Matched subscription "${sub.roleTitle}" (${evaluation.score}% match). ${
-              item.changes?.length ? `Changed fields: ${item.changes.join(', ')}.` : 'Discovered directly from official ATS.'
-            }`;
+          await dispatchJobNotification(db, {
+            userId: sub.userId,
+            userEmail: sub.userEmail,
+            jobId: item.jobId,
+            jobVersionId: item.jobVersionId,
+            subscriptionId: sub.id,
+            eventType,
+            title: notifTitle,
+            message: notifMsg,
+            matchScore: evaluation.score,
+            channels: sub.notifyChannels,
+            repeatNotifications: sub.repeatNotifications,
+          });
 
-            await dispatchJobNotification(db, {
+          // Auto-trigger agentic application pipeline for new matching jobs if candidate enabled it
+          if (eventType === 'new_match' || eventType === 'high_match') {
+            triggerAutoApplyIfEligible(db, {
               userId: sub.userId,
-              userEmail: sub.userEmail,
               jobId: item.jobId,
-              jobVersionId: item.jobVersionId,
               subscriptionId: sub.id,
-              eventType,
-              title: notifTitle,
-              message: notifMsg,
               matchScore: evaluation.score,
-              channels: sub.notifyChannels,
-              repeatNotifications: sub.repeatNotifications,
-            });
-
-            // Auto-trigger agentic application pipeline for new matching jobs if candidate enabled it
-            if (eventType === 'new_match' || eventType === 'high_match') {
-              triggerAutoApplyIfEligible(db, {
-                userId: sub.userId,
-                jobId: item.jobId,
-                subscriptionId: sub.id,
-                matchScore: evaluation.score,
-              }).catch(() => {});
-            }
+            }).catch(() => {});
           }
         }
       }

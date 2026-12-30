@@ -775,13 +775,19 @@ export function runMigrations(db: Database.Database): void {
     db.exec('ALTER TABLE user_saved_jobs ADD COLUMN watch_years INTEGER CHECK (watch_years BETWEEN 0 AND 60)');
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_recovery_watch ON user_saved_jobs(job_id) WHERE watch_years IS NOT NULL');
-  ensureDossierPdfColumns(db);
+  ensureDossierColumns(db);
 }
 
-function ensureDossierPdfColumns(db: Database.Database): void {
+function ensureDossierColumns(db: Database.Database): void {
   const cols = new Set(
     (db.pragma('table_info(candidate_dossier)') as Array<{ name: string }>).map((c) => c.name),
   );
+  for (const field of ['address_country', 'degree_year', 'years_of_experience']) {
+    if (!cols.has(field)) db.exec(`ALTER TABLE candidate_dossier ADD COLUMN ${field} TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!cols.has('requires_sponsorship')) {
+    db.exec('ALTER TABLE candidate_dossier ADD COLUMN requires_sponsorship INTEGER');
+  }
   if (!cols.has('master_resume_pdf_name')) {
     db.exec(`ALTER TABLE candidate_dossier ADD COLUMN master_resume_pdf_name TEXT NOT NULL DEFAULT ''`);
   }

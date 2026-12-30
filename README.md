@@ -20,11 +20,17 @@ Open2Work.ai solves this end-to-end:
 
 ---
 
+## Eligibility and job alerts
+
+Signed-in candidates can expand **Eligibility check** on a job card to compare the posting with the country, graduation year, experience and sponsorship fields in Candidate Vault. Explicit conflicts suppress subscription matches, new and updated job alerts, saved-job recovery alerts and automatic application preparation. The posting remains searchable for manual review. Unknown or ambiguous requirements do not block a match.
+
+The checks recognize selected English phrases and country names. Verify the employer's terms before applying. Saving relevant Vault changes recalculates existing matches without sending historical alerts.
+
 ## Recovery alerts for saved jobs
 
 Save a job, open **Saved Jobs**, enter your years of experience and select **Watch job**. Enable in-app notifications for new and updated jobs. A watch sends one recovery notification per changed job version if the same posting reappears after closure or its stated experience minimum drops from above your threshold to your threshold or lower. Select **Stop watching** or remove the bookmark to stop.
 
-This first version compares consecutive scans using explicit English experience requirements. It skips unclear minimums and does not assess overall eligibility. Watches are off by default. The database migration adds a nullable `watch_years` column to existing bookmarks.
+This first version compares consecutive scans using explicit English experience requirements. It skips unclear minimums. Reopening or crossing a threshold alone does not establish eligibility. Watches are off by default. The database migration adds a nullable `watch_years` column to existing bookmarks.
 
 ## Screenshots
 

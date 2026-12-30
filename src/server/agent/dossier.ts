@@ -1,3 +1,4 @@
+import { refreshUserMatches } from '../pipeline/subscriptions';
 import type Database from 'better-sqlite3';
 import type {
   ApplicationQuestion,
@@ -325,4 +326,7 @@ export function applyAnswersToDossierIfMapped(
     new Date().toISOString(),
     userId,
   );
+  if (keys.some(key => ['degree_year', 'years_of_experience', 'requires_sponsorship'].includes(key))) {
+    refreshUserMatches(db, userId);
+  }
 }

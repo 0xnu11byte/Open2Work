@@ -1,3 +1,5 @@
+import { hasEligibilityConflict } from '../pipeline/eligibility';
+import { profileReader } from '../pipeline/subscriptions';
 import type Database from 'better-sqlite3';
 import type {
   ApplicationQuestion,
@@ -548,6 +550,10 @@ export async function triggerAutoApplyIfEligible(
 ): Promise<boolean> {
   const dossier = getCandidateDossier(db, params.userId);
   if (!dossier.autoApplyEnabled) return false;
+  // The profile may have changed while a notification was being delivered.
+  const job = db.prepare("SELECT description, location FROM jobs WHERE id = ? AND status != 'closed'")
+    .get(params.jobId) as { description: string; location: string } | undefined;
+  if (!job || hasEligibilityConflict(job, profileReader(db)(params.userId))) return false;
   if (params.matchScore < dossier.autoApplyMinScore) return false;
   if (countSubmittedToday(db, params.userId) >= dossier.dailyApplicationCap) return false;
 
